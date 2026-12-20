@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.5.2
+// @version     0.5.3
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -197,7 +197,7 @@ const click_btn = async () => {
 
 
 ;// CONCATENATED MODULE: ./src/config.js
-// 下方时间你可以根据你的网络情况酌情调整
+// 下方时间你可以根据你的网络情况酌情调整（旧版 Angular 兼容模式使用）
 const submitDelayBase = 3600;       // Submit 之后的等待时间（平台有约 3 秒防重复提交锁）
 const pageNextDelayBase = 3500;     // 换页 之后的等待时间
 const inputDelayBase = 500;         // 输入 之后的等待时间
@@ -216,6 +216,40 @@ function pageNextDelay(MAX = pageNextDelayBase + 1000, MIN = pageNextDelayBase -
 function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
     return Math.floor(Math.random() * (MAX - MIN) + MIN);
 }
+
+// 三档答题节奏配置（默认 balanced 甜品均衡档）
+const SPEED_PROFILES = {
+    fast: {
+        id: 'fast',
+        label: '极速',
+        desc: '单页爆发快，连刷间歇冷却',
+        minGapMs: 4200,
+        jitterMs: 600,
+        windowMs: 63000,
+        maxPerWindow: 8,
+        defaultDelay: 5000
+    },
+    balanced: {
+        id: 'balanced',
+        label: '均衡',
+        desc: '匀速防限频，默认推荐',
+        minGapMs: 6800,
+        jitterMs: 1700,
+        windowMs: 65000,
+        maxPerWindow: 8,
+        defaultDelay: 8000
+    },
+    steady: {
+        id: 'steady',
+        label: '稳健',
+        desc: '慢速近真人，适合多开挂机',
+        minGapMs: 9200,
+        jitterMs: 2800,
+        windowMs: 65000,
+        maxPerWindow: 6,
+        defaultDelay: 15000
+    }
+};
 
 const allauto = [
     'auto_tiankong',   // 填空（基础/对话/选词/M选N）
@@ -237,7 +271,8 @@ const DEFAULT_CONFIG = {
     autostop: false,
     autorecord: true,
     redo: false,
-    delay: 5000,
+    speedMode: 'balanced',
+    delay: SPEED_PROFILES.balanced.defaultDelay,
     loop: 0 // 0 表示自动按课程 errorNumShow 试错
 };
 
@@ -245,6 +280,10 @@ const user_config = {
     ...DEFAULT_CONFIG,
     autodo: [...allauto]
 };
+
+function getSpeedProfile(mode = user_config.speedMode) {
+    return SPEED_PROFILES[mode] || SPEED_PROFILES.balanced;
+}
 
 function updateUserConfig(saved) {
     if (!saved || typeof saved !== 'object') return user_config;
@@ -264,6 +303,13 @@ function updateUserConfig(saved) {
             }
             user_config._v5Migrated = true;
         }
+    }
+    if (!SPEED_PROFILES[user_config.speedMode]) {
+        user_config.speedMode = DEFAULT_CONFIG.speedMode;
+    }
+    // 从无 speedMode 的旧版升级且仍为旧默认 5000ms 时，平滑切到均衡档默认 8000ms
+    if (!saved.speedMode && Number(saved.delay) === 5000) {
+        user_config.delay = SPEED_PROFILES.balanced.defaultDelay;
     }
     user_config.delay = Math.max(1000, Number(user_config.delay) || DEFAULT_CONFIG.delay);
     user_config.loop = Math.max(0, Number(user_config.loop) || 0);
@@ -586,6 +632,7 @@ const oral_fallback_b64_namespaceObject = "SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYyL
 
 
 
+
 const API_BASE = 'https://zhjyapi.tsinghuaelt.com/elt-user';
 const CHIVOX_SERVER = 'wss://cloud.chivox.com';
 const CHIVOX_DEFAULT_APP_ID = '1559186300000010';
@@ -594,16 +641,14 @@ const CHIVOX_SDK = { version: '0x07020000', source: '4', protocol: '1' };
 let chivoxSignCache = null; // { app, expireAt }
 let cachedFallbackWav = null;
 
-// 智能防限频滑动窗口参数（平台 POST /question/submit/answer 实测阈值：约 3s 防重提交 + 10次/60s 触发 429）
+// 智能防限频滑动窗口参数（动态读取当前速度档位：fast / balanced / steady）
 const SUBMIT_TS_STORAGE_KEY = '__yun_submit_timestamps__';
-const MIN_SUBMIT_GAP_MS = 4200;       // 两次提交最小间隔（+随机抖动，彻底避开 3s 防重提交锁）
-const SUBMIT_WINDOW_MS = 63000;       // 滑动窗口时长（略大于 60s）
-const MAX_SUBMITS_PER_WINDOW = 8;     // 单窗口上限 8 次（低于平台 10 次/分钟红线，彻底避免 429）
+const MAX_TRACK_WINDOW_MS = 70000;    // 持久化保留窗口时长（覆盖各档位）
 const CONTENT_REPORT_GAP_MS = 1050;   // 学习内容上报最小间隔（对齐站点 1000ms 节流）
 let lastContentReportAt = 0;
 
-function loadSubmitTimestamps() {
-    const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+function loadSubmitTimestamps(windowMs = MAX_TRACK_WINDOW_MS) {
+    const cutoff = Date.now() - windowMs;
     try {
         const raw = sessionStorage.getItem(SUBMIT_TS_STORAGE_KEY);
         const arr = raw ? JSON.parse(raw) : [];
@@ -616,14 +661,14 @@ function loadSubmitTimestamps() {
 
 function saveSubmitTimestamps(arr) {
     try {
-        const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+        const cutoff = Date.now() - MAX_TRACK_WINDOW_MS;
         const clean = arr.filter((t) => t > cutoff).slice(-20);
         sessionStorage.setItem(SUBMIT_TS_STORAGE_KEY, JSON.stringify(clean));
     } catch {}
 }
 
 function recordSubmitTimestamp() {
-    const list = loadSubmitTimestamps();
+    const list = loadSubmitTimestamps(MAX_TRACK_WINDOW_MS);
     list.push(Date.now());
     saveSubmitTimestamps(list);
 }
@@ -635,13 +680,14 @@ function pokePageActivity() {
 }
 
 async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
+    const prof = getSpeedProfile();
     const now = Date.now();
-    const list = loadSubmitTimestamps();
+    const list = loadSubmitTimestamps(prof.windowMs);
     const lastTs = list.length ? list[list.length - 1] : 0;
-    const jitter = Math.floor(Math.random() * 600);
-    const waitGap = lastTs ? (lastTs + MIN_SUBMIT_GAP_MS + jitter) - now : 0;
-    const waitWindow = list.length >= MAX_SUBMITS_PER_WINDOW
-        ? (list[list.length - MAX_SUBMITS_PER_WINDOW] + SUBMIT_WINDOW_MS + jitter) - now
+    const jitter = Math.floor(Math.random() * prof.jitterMs);
+    const waitGap = lastTs ? (lastTs + prof.minGapMs + jitter) - now : 0;
+    const waitWindow = list.length >= prof.maxPerWindow
+        ? (list[list.length - prof.maxPerWindow] + prof.windowMs + jitter) - now
         : 0;
     const waitMs = Math.max(waitGap, waitWindow);
     if (waitMs <= 0) return;
@@ -651,8 +697,8 @@ async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
         pokePageActivity();
         if (onStatus) {
             onStatus(isWindowThrottle
-                ? `智能控速防限频，${sec}s 后提交...`
-                : `提交冷却中，${sec}s 后继续...`);
+                ? `控速防限频(${prof.label})，${sec}s 后提交...`
+                : `平滑控速(${prof.label})，${sec}s 后继续...`);
         }
     });
     if (!ok) throw new Error('STOPPED');
@@ -2812,7 +2858,7 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
 }
 
 ;// CONCATENATED MODULE: ./src/assets/yun.css.txt
-const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 248px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
+const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
 ;// CONCATENATED MODULE: ./src/wk_v2.js
 
 
@@ -2825,7 +2871,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.5.2" : 0);
+    ( true ? "0.5.3" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -3224,6 +3270,16 @@ function updatePanelVisibility() {
     }
 }
 
+function updateSpeedSelectionUi(mode) {
+    const items = document.querySelectorAll('.yun-speed-item');
+    items.forEach((label) => {
+        const input = label.querySelector('input[type="radio"]');
+        const active = input && input.value === mode;
+        if (input) input.checked = !!active;
+        label.classList.toggle('active', !!active);
+    });
+}
+
 async function initConfToUi() {
     const saved = await getValueCompat('config', null);
     updateUserConfig(saved);
@@ -3245,6 +3301,7 @@ async function initConfToUi() {
     setChecked('set_auto_record', user_config.autorecord);
     setChecked('set_manu', user_config.autostop);
     setChecked('set_redo', user_config.redo);
+    updateSpeedSelectionUi(user_config.speedMode);
     setVal('set_delay', user_config.delay);
     setVal('set_loop', user_config.loop);
 }
@@ -3258,7 +3315,11 @@ function syncUiToConfig() {
     user_config.autorecord = !!document.getElementById('set_auto_record')?.checked;
     user_config.autostop = !!document.getElementById('set_manu')?.checked;
     user_config.redo = !!document.getElementById('set_redo')?.checked;
-    user_config.delay = Math.max(1000, Number(document.getElementById('set_delay')?.value) || 5000);
+    const checkedSpeed = document.querySelector('input[name="yun_speed_mode"]:checked')?.value;
+    if (checkedSpeed && SPEED_PROFILES[checkedSpeed]) {
+        user_config.speedMode = checkedSpeed;
+    }
+    user_config.delay = Math.max(1000, Number(document.getElementById('set_delay')?.value) || getSpeedProfile().defaultDelay);
     user_config.loop = Math.max(0, Number(document.getElementById('set_loop')?.value) || 0);
     user_config._v5Migrated = true;
 }
@@ -3308,6 +3369,19 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
+            </div>
+            <div class="yun-section-title">答题节奏</div>
+            <div class="yun-speed-group" id="yun_speed_group">
+                ${['balanced', 'fast', 'steady'].map((id) => {
+                    const p = SPEED_PROFILES[id];
+                    return `
+                        <label class="yun-speed-item" data-speed="${p.id}">
+                            <input type="radio" name="yun_speed_mode" value="${p.id}">
+                            <span class="yun-speed-name">${p.label}</span>
+                            <span class="yun-speed-desc">${p.desc}</span>
+                        </label>
+                    `;
+                }).join('')}
             </div>
             <div class="yun-input-row">
                 <span>每页挂机(ms)</span>
@@ -3364,6 +3438,20 @@ function mountPanel() {
     });
     document.getElementById('yun_close').addEventListener('click', () => {
         panel.style.display = 'none';
+    });
+
+    // 速度档位切换（支持运行中实时生效，并同步推荐挂机时长）
+    document.querySelectorAll('input[name="yun_speed_mode"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+            const mode = radio.value;
+            const prof = getSpeedProfile(mode);
+            user_config.speedMode = prof.id;
+            user_config.delay = prof.defaultDelay;
+            const delayInput = document.getElementById('set_delay');
+            if (delayInput) delayInput.value = String(prof.defaultDelay);
+            updateSpeedSelectionUi(prof.id);
+            if (!running) setMainStatus(`已切换为「${prof.label}」档`);
+        });
     });
 
     // 保存/重置

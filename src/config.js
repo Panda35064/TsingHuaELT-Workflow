@@ -1,4 +1,4 @@
-// 下方时间你可以根据你的网络情况酌情调整
+// 下方时间你可以根据你的网络情况酌情调整（旧版 Angular 兼容模式使用）
 const submitDelayBase = 3600;       // Submit 之后的等待时间（平台有约 3 秒防重复提交锁）
 const pageNextDelayBase = 3500;     // 换页 之后的等待时间
 const inputDelayBase = 500;         // 输入 之后的等待时间
@@ -17,6 +17,40 @@ function pageNextDelay(MAX = pageNextDelayBase + 1000, MIN = pageNextDelayBase -
 function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
     return Math.floor(Math.random() * (MAX - MIN) + MIN);
 }
+
+// 三档答题节奏配置（默认 balanced 甜品均衡档）
+const SPEED_PROFILES = {
+    fast: {
+        id: 'fast',
+        label: '极速',
+        desc: '单页爆发快，连刷间歇冷却',
+        minGapMs: 4200,
+        jitterMs: 600,
+        windowMs: 63000,
+        maxPerWindow: 8,
+        defaultDelay: 5000
+    },
+    balanced: {
+        id: 'balanced',
+        label: '均衡',
+        desc: '匀速防限频，默认推荐',
+        minGapMs: 6800,
+        jitterMs: 1700,
+        windowMs: 65000,
+        maxPerWindow: 8,
+        defaultDelay: 8000
+    },
+    steady: {
+        id: 'steady',
+        label: '稳健',
+        desc: '慢速近真人，适合多开挂机',
+        minGapMs: 9200,
+        jitterMs: 2800,
+        windowMs: 65000,
+        maxPerWindow: 6,
+        defaultDelay: 15000
+    }
+};
 
 const allauto = [
     'auto_tiankong',   // 填空（基础/对话/选词/M选N）
@@ -38,7 +72,8 @@ const DEFAULT_CONFIG = {
     autostop: false,
     autorecord: true,
     redo: false,
-    delay: 5000,
+    speedMode: 'balanced',
+    delay: SPEED_PROFILES.balanced.defaultDelay,
     loop: 0 // 0 表示自动按课程 errorNumShow 试错
 };
 
@@ -46,6 +81,10 @@ const user_config = {
     ...DEFAULT_CONFIG,
     autodo: [...allauto]
 };
+
+function getSpeedProfile(mode = user_config.speedMode) {
+    return SPEED_PROFILES[mode] || SPEED_PROFILES.balanced;
+}
 
 function updateUserConfig(saved) {
     if (!saved || typeof saved !== 'object') return user_config;
@@ -66,9 +105,26 @@ function updateUserConfig(saved) {
             user_config._v5Migrated = true;
         }
     }
+    if (!SPEED_PROFILES[user_config.speedMode]) {
+        user_config.speedMode = DEFAULT_CONFIG.speedMode;
+    }
+    // 从无 speedMode 的旧版升级且仍为旧默认 5000ms 时，平滑切到均衡档默认 8000ms
+    if (!saved.speedMode && Number(saved.delay) === 5000) {
+        user_config.delay = SPEED_PROFILES.balanced.defaultDelay;
+    }
     user_config.delay = Math.max(1000, Number(user_config.delay) || DEFAULT_CONFIG.delay);
     user_config.loop = Math.max(0, Number(user_config.loop) || 0);
     return user_config;
 }
 
-export { submitDelay, pageNextDelay, inputDelay, allauto, DEFAULT_CONFIG, user_config, updateUserConfig };
+export {
+    submitDelay,
+    pageNextDelay,
+    inputDelay,
+    SPEED_PROFILES,
+    getSpeedProfile,
+    allauto,
+    DEFAULT_CONFIG,
+    user_config,
+    updateUserConfig
+};

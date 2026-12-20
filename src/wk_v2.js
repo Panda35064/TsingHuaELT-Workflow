@@ -1,7 +1,7 @@
 import { sleep, extendConsole, click_btn } from './utils';
 import { initHook, runtimeCache } from './hook';
 import { getCourseDetail, getTextbookDetail } from './elt_api';
-import { submitDelay, pageNextDelay, allauto, user_config, updateUserConfig } from './config';
+import { submitDelay, pageNextDelay, SPEED_PROFILES, getSpeedProfile, allauto, user_config, updateUserConfig } from './config';
 import * as DOM from './topic_dom';
 import {
     isNewReaderPage,
@@ -417,6 +417,16 @@ function updatePanelVisibility() {
     }
 }
 
+function updateSpeedSelectionUi(mode) {
+    const items = document.querySelectorAll('.yun-speed-item');
+    items.forEach((label) => {
+        const input = label.querySelector('input[type="radio"]');
+        const active = input && input.value === mode;
+        if (input) input.checked = !!active;
+        label.classList.toggle('active', !!active);
+    });
+}
+
 async function initConfToUi() {
     const saved = await getValueCompat('config', null);
     updateUserConfig(saved);
@@ -438,6 +448,7 @@ async function initConfToUi() {
     setChecked('set_auto_record', user_config.autorecord);
     setChecked('set_manu', user_config.autostop);
     setChecked('set_redo', user_config.redo);
+    updateSpeedSelectionUi(user_config.speedMode);
     setVal('set_delay', user_config.delay);
     setVal('set_loop', user_config.loop);
 }
@@ -451,7 +462,11 @@ function syncUiToConfig() {
     user_config.autorecord = !!document.getElementById('set_auto_record')?.checked;
     user_config.autostop = !!document.getElementById('set_manu')?.checked;
     user_config.redo = !!document.getElementById('set_redo')?.checked;
-    user_config.delay = Math.max(1000, Number(document.getElementById('set_delay')?.value) || 5000);
+    const checkedSpeed = document.querySelector('input[name="yun_speed_mode"]:checked')?.value;
+    if (checkedSpeed && SPEED_PROFILES[checkedSpeed]) {
+        user_config.speedMode = checkedSpeed;
+    }
+    user_config.delay = Math.max(1000, Number(document.getElementById('set_delay')?.value) || getSpeedProfile().defaultDelay);
     user_config.loop = Math.max(0, Number(document.getElementById('set_loop')?.value) || 0);
     user_config._v5Migrated = true;
 }
@@ -501,6 +516,19 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
+            </div>
+            <div class="yun-section-title">答题节奏</div>
+            <div class="yun-speed-group" id="yun_speed_group">
+                ${['balanced', 'fast', 'steady'].map((id) => {
+                    const p = SPEED_PROFILES[id];
+                    return `
+                        <label class="yun-speed-item" data-speed="${p.id}">
+                            <input type="radio" name="yun_speed_mode" value="${p.id}">
+                            <span class="yun-speed-name">${p.label}</span>
+                            <span class="yun-speed-desc">${p.desc}</span>
+                        </label>
+                    `;
+                }).join('')}
             </div>
             <div class="yun-input-row">
                 <span>每页挂机(ms)</span>
@@ -557,6 +585,20 @@ function mountPanel() {
     });
     document.getElementById('yun_close').addEventListener('click', () => {
         panel.style.display = 'none';
+    });
+
+    // 速度档位切换（支持运行中实时生效，并同步推荐挂机时长）
+    document.querySelectorAll('input[name="yun_speed_mode"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+            const mode = radio.value;
+            const prof = getSpeedProfile(mode);
+            user_config.speedMode = prof.id;
+            user_config.delay = prof.defaultDelay;
+            const delayInput = document.getElementById('set_delay');
+            if (delayInput) delayInput.value = String(prof.defaultDelay);
+            updateSpeedSelectionUi(prof.id);
+            if (!running) setMainStatus(`已切换为「${prof.label}」档`);
+        });
     });
 
     // 保存/重置

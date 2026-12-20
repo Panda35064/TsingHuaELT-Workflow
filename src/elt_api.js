@@ -1,4 +1,5 @@
 import oralFallbackB64 from './assets/oral_fallback_b64.txt';
+import { getSpeedProfile } from './config';
 import { runtimeCache } from './hook';
 import { sleep, stripHtml } from './utils';
 
@@ -10,16 +11,14 @@ const CHIVOX_SDK = { version: '0x07020000', source: '4', protocol: '1' };
 let chivoxSignCache = null; // { app, expireAt }
 let cachedFallbackWav = null;
 
-// 智能防限频滑动窗口参数（平台 POST /question/submit/answer 实测阈值：约 3s 防重提交 + 10次/60s 触发 429）
+// 智能防限频滑动窗口参数（动态读取当前速度档位：fast / balanced / steady）
 const SUBMIT_TS_STORAGE_KEY = '__yun_submit_timestamps__';
-const MIN_SUBMIT_GAP_MS = 4200;       // 两次提交最小间隔（+随机抖动，彻底避开 3s 防重提交锁）
-const SUBMIT_WINDOW_MS = 63000;       // 滑动窗口时长（略大于 60s）
-const MAX_SUBMITS_PER_WINDOW = 8;     // 单窗口上限 8 次（低于平台 10 次/分钟红线，彻底避免 429）
+const MAX_TRACK_WINDOW_MS = 70000;    // 持久化保留窗口时长（覆盖各档位）
 const CONTENT_REPORT_GAP_MS = 1050;   // 学习内容上报最小间隔（对齐站点 1000ms 节流）
 let lastContentReportAt = 0;
 
-function loadSubmitTimestamps() {
-    const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+function loadSubmitTimestamps(windowMs = MAX_TRACK_WINDOW_MS) {
+    const cutoff = Date.now() - windowMs;
     try {
         const raw = sessionStorage.getItem(SUBMIT_TS_STORAGE_KEY);
         const arr = raw ? JSON.parse(raw) : [];
@@ -32,14 +31,14 @@ function loadSubmitTimestamps() {
 
 function saveSubmitTimestamps(arr) {
     try {
-        const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+        const cutoff = Date.now() - MAX_TRACK_WINDOW_MS;
         const clean = arr.filter((t) => t > cutoff).slice(-20);
         sessionStorage.setItem(SUBMIT_TS_STORAGE_KEY, JSON.stringify(clean));
     } catch {}
 }
 
 function recordSubmitTimestamp() {
-    const list = loadSubmitTimestamps();
+    const list = loadSubmitTimestamps(MAX_TRACK_WINDOW_MS);
     list.push(Date.now());
     saveSubmitTimestamps(list);
 }
@@ -51,13 +50,14 @@ function pokePageActivity() {
 }
 
 async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
+    const prof = getSpeedProfile();
     const now = Date.now();
-    const list = loadSubmitTimestamps();
+    const list = loadSubmitTimestamps(prof.windowMs);
     const lastTs = list.length ? list[list.length - 1] : 0;
-    const jitter = Math.floor(Math.random() * 600);
-    const waitGap = lastTs ? (lastTs + MIN_SUBMIT_GAP_MS + jitter) - now : 0;
-    const waitWindow = list.length >= MAX_SUBMITS_PER_WINDOW
-        ? (list[list.length - MAX_SUBMITS_PER_WINDOW] + SUBMIT_WINDOW_MS + jitter) - now
+    const jitter = Math.floor(Math.random() * prof.jitterMs);
+    const waitGap = lastTs ? (lastTs + prof.minGapMs + jitter) - now : 0;
+    const waitWindow = list.length >= prof.maxPerWindow
+        ? (list[list.length - prof.maxPerWindow] + prof.windowMs + jitter) - now
         : 0;
     const waitMs = Math.max(waitGap, waitWindow);
     if (waitMs <= 0) return;
@@ -67,8 +67,8 @@ async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
         pokePageActivity();
         if (onStatus) {
             onStatus(isWindowThrottle
-                ? `智能控速防限频，${sec}s 后提交...`
-                : `提交冷却中，${sec}s 后继续...`);
+                ? `控速防限频(${prof.label})，${sec}s 后提交...`
+                : `平滑控速(${prof.label})，${sec}s 后继续...`);
         }
     });
     if (!ok) throw new Error('STOPPED');
