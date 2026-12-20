@@ -65,6 +65,17 @@
     font-weight: 500;
 }
 
+.yunPanel .yun-version {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    background: #f3f4f6;
+    color: #6b7280;
+    font-weight: 500;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .yunPanel .yun-header-actions {
     display: flex;
     align-items: center;

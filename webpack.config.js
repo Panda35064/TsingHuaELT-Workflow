@@ -1,5 +1,7 @@
 const path = require('path');
+const webpack = require('webpack');
 const WebpackUserscript = require('webpack-userscript');
+const pkg = require('./package.json');
 let dev = false;
 
 module.exports = {
@@ -27,6 +29,9 @@ module.exports = {
         ]
     },
     plugins: [
+        new webpack.DefinePlugin({
+            __SCRIPT_VERSION__: JSON.stringify(pkg.version)
+        }),
         new WebpackUserscript({
             headers(data) {
                 return {

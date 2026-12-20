@@ -15,6 +15,11 @@ import {
 } from './new_solver';
 import yun_css from './assets/yun.css.txt';
 
+const SCRIPT_VERSION =
+    (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
+    (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.5.2');
+
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
     if (typeof GM !== 'undefined' && typeof GM.addStyle === 'function') {
@@ -456,7 +461,7 @@ function mountPanel() {
     if (!document.body) return;
     panelMounted = true;
 
-    console.capsule('视听说助手', 'v0.5.1 新版适配');
+    console.capsule('视听说助手', `v${SCRIPT_VERSION} 新版适配`);
     addStyleCompat(yun_css);
 
     const panel = document.createElement('div');
@@ -464,9 +469,10 @@ function mountPanel() {
     panel.className = 'yunPanel';
     panel.innerHTML = `
         <div class="yun-header grabber">
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div style="display:flex;align-items:center;gap:5px;">
                 <span class="yun-title">视听说助手</span>
                 <span id="yun_mode_badge" class="yun-badge">检测中</span>
+                <span id="yun_version" class="yun-version">v${SCRIPT_VERSION}</span>
             </div>
             <div class="yun-header-actions">
                 <button type="button" id="yun_toggle" class="yun-icon-btn" title="折叠/展开">—</button>
@@ -626,7 +632,7 @@ function setupSpaWatcher() {
 
 // 启动入口
 extendConsole(window.console, true);
-console.capsule('视听说', 'v0.5.1');
+console.capsule('视听说', `v${SCRIPT_VERSION}`);
 initHook();
 
 if (document.readyState === 'loading') {
