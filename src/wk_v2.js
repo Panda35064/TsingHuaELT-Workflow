@@ -10,6 +10,8 @@ import {
     getPaginationInfo,
     ensurePaginationMode,
     goToNextPage,
+    findFirstUnfinishedCatalogNode,
+    jumpToCatalogNode,
     doNewPage,
     pokeActivity
 } from './new_solver';
@@ -18,7 +20,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.5.2');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.5.4');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -260,9 +262,87 @@ async function runAutoLoop() {
         if (isNewReaderPage()) {
             await ensurePaginationMode();
 
+            // 等待页面章节就绪（防止刚进页面立即点全自动时 DOM 尚未挂载）
+            for (let i = 0; i < 20 && running && !getActiveCatalogId(); i++) {
+                await sleep(250);
+            }
+            if (!running) {
+                setMainStatus('已手动停止');
+                setStepStatus('');
+                return;
+            }
+
+            const route = parseReaderRoute();
+            const apiOpts = { shouldStop, onStatus: setStepStatus };
+            let courseDetail = null;
+            if (route) {
+                try {
+                    courseDetail = route.readerType === 'textbook'
+                        ? await getTextbookDetail(route.bizId, apiOpts)
+                        : await getCourseDetail(route.bizId, apiOpts);
+                    updateMetaDisplay(courseDetail);
+                } catch {}
+            }
+
+            if (courseDetail?.courseStatus === -1 || courseDetail?.publicCourseStatus === -1) {
+                setMainStatus('当前课程已结束，无法答题');
+                setStepStatus('');
+                return;
+            }
+
+            const visitedCatalogIds = new Set();
+
+            // 全自动默认逻辑：非重做模式下，无论当前停留在哪一页，先按目录顺序定位到第一个未学节点
+            if (route && route.readerType !== 'textbook' && !user_config.redo) {
+                setMainStatus('正在检测首个未学节点...');
+                setStepStatus('按目录顺序扫描课程进度');
+                try {
+                    const first = await findFirstUnfinishedCatalogNode({
+                        bizId: route.bizId,
+                        readerType: route.readerType,
+                        courseDetail,
+                        excludeIds: visitedCatalogIds,
+                        apiOpts
+                    });
+                    if (!running) {
+                        setMainStatus('已手动停止');
+                        setStepStatus('');
+                        return;
+                    }
+                    if (first) {
+                        if (first.allDone) {
+                            setMainStatus('全部学习点均已完成！');
+                            setStepStatus('如需重新作答，请勾选「重做已完成题目」');
+                            return;
+                        }
+                        if (!first.node && first.hasLockedUnfinished) {
+                            setMainStatus('剩余未学节点尚未解锁，已暂停');
+                            setStepStatus('闯关模式下请检查前置关卡正确率是否达标');
+                            return;
+                        }
+                        if (first.node && first.node.id !== getActiveCatalogId()) {
+                            const label = first.node.title
+                                ? `${first.node.title} (页 ${first.node.order}/${first.total})`
+                                : `页 ${first.node.order}/${first.total}`;
+                            setMainStatus('定位到首个未学节点');
+                            setStepStatus(`跳转至：${label}`);
+                            const jumped = await jumpToCatalogNode(first.node.id, shouldStop);
+                            if (!running || jumped.reason === 'stopped') {
+                                setMainStatus('已手动停止');
+                                setStepStatus('');
+                                return;
+                            }
+                            updateMetaDisplay(courseDetail);
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[Yun] 自动定位首个未学节点失败，将从当前页继续:', e);
+                }
+            }
+
             while (running) {
                 const prevCatalogId = getActiveCatalogId();
-                updateMetaDisplay();
+                updateMetaDisplay(courseDetail);
 
                 const res = await doNewPage({
                     onMainStatus: setMainStatus,
@@ -270,7 +350,10 @@ async function runAutoLoop() {
                     shouldStop,
                     refreshUi: false
                 });
-                updateMetaDisplay(res?.courseDetail);
+                if (res?.courseDetail) courseDetail = res.courseDetail;
+                updateMetaDisplay(courseDetail);
+                if (prevCatalogId) visitedCatalogIds.add(prevCatalogId);
+                if (res?.catalogId) visitedCatalogIds.add(Number(res.catalogId));
 
                 if (!running) {
                     setMainStatus('已手动停止');
@@ -296,23 +379,73 @@ async function runAutoLoop() {
                     break;
                 }
 
-                setStepStatus('正在切换下一页...');
-                const nav = await goToNextPage(prevCatalogId, shouldStop);
-                if (!nav.ok) {
-                    if (nav.reason === 'last-page') {
-                        setMainStatus('已到达最后一页，全部完成！');
-                        setStepStatus('');
-                    } else if (nav.reason === 'locked') {
-                        setMainStatus('下一页尚未解锁，已暂停');
-                        setStepStatus('闯关模式下请检查当前页正确率是否达标');
-                    } else if (nav.reason === 'stopped') {
-                        setMainStatus('已手动停止');
-                        setStepStatus('');
-                    } else {
-                        setMainStatus('无法自动翻页，已停止');
-                        setStepStatus('请确认左侧处于“翻页”阅读模式');
+                // 推进到下一个学习点：非重做模式下优先按目录顺序直达下一个未学节点（自动跳过中间已完成/静态页）
+                let handledJump = false;
+                if (route && route.readerType !== 'textbook' && !user_config.redo) {
+                    try {
+                        const nextUnfinished = await findFirstUnfinishedCatalogNode({
+                            bizId: route.bizId,
+                            readerType: route.readerType,
+                            courseDetail,
+                            excludeIds: visitedCatalogIds,
+                            afterCatalogId: prevCatalogId,
+                            apiOpts
+                        });
+                        if (!running) {
+                            setMainStatus('已手动停止');
+                            setStepStatus('');
+                            break;
+                        }
+                        if (nextUnfinished) {
+                            if (nextUnfinished.node) {
+                                const label = nextUnfinished.node.title
+                                    ? `${nextUnfinished.node.title} (页 ${nextUnfinished.node.order}/${nextUnfinished.total})`
+                                    : `页 ${nextUnfinished.node.order}/${nextUnfinished.total}`;
+                                setStepStatus(`切换至下一未学节点：${label}`);
+                                const jumped = await jumpToCatalogNode(nextUnfinished.node.id, shouldStop);
+                                if (jumped.ok) {
+                                    handledJump = true;
+                                } else if (jumped.reason === 'stopped') {
+                                    setMainStatus('已手动停止');
+                                    setStepStatus('');
+                                    break;
+                                }
+                            } else if (nextUnfinished.hasLockedUnfinished) {
+                                setMainStatus('下一页尚未解锁，已暂停');
+                                setStepStatus('闯关模式下请检查当前页正确率是否达标');
+                                break;
+                            } else {
+                                setMainStatus(nextUnfinished.hasExcludedUnfinished
+                                    ? '已遍历全部未学节点（部分未勾选题型已跳过）'
+                                    : '全部未学节点已完成！');
+                                setStepStatus('');
+                                break;
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Yun] 查找下一未学节点失败，回退逐页翻页:', e);
                     }
-                    break;
+                }
+
+                if (!handledJump) {
+                    setStepStatus('正在切换下一页...');
+                    const nav = await goToNextPage(prevCatalogId, shouldStop);
+                    if (!nav.ok) {
+                        if (nav.reason === 'last-page') {
+                            setMainStatus('已到达最后一页，全部完成！');
+                            setStepStatus('');
+                        } else if (nav.reason === 'locked') {
+                            setMainStatus('下一页尚未解锁，已暂停');
+                            setStepStatus('闯关模式下请检查当前页正确率是否达标');
+                        } else if (nav.reason === 'stopped') {
+                            setMainStatus('已手动停止');
+                            setStepStatus('');
+                        } else {
+                            setMainStatus('无法自动翻页，已停止');
+                            setStepStatus('请确认左侧处于“翻页”阅读模式');
+                        }
+                        break;
+                    }
                 }
             }
         } else if (isLegacyCoursePage()) {

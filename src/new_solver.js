@@ -207,7 +207,7 @@ export function pokeActivity() {
     } catch {}
 }
 
-// 查找 Vue 3 阅读器组件树中的响应式目录与进度刷新回调（兼容生产构建）
+// 查找 Vue 3 阅读器组件树中的响应式目录、节点跳转与进度刷新回调（兼容生产构建）
 function findReaderVueContext() {
     const appEl = document.getElementById('app');
     const roots = [
@@ -220,6 +220,8 @@ function findReaderVueContext() {
     const visited = new Set();
     const ctx = {
         treeData: null,
+        onSelectNode: null,
+        onSelectNodePreferred: false,
         onSubmitCourseLearningContent: null,
         onLoadChallengeResult: null
     };
@@ -230,14 +232,35 @@ function findReaderVueContext() {
         const comp = vnode.component;
         if (comp) {
             const p = comp.props || {};
-            if (!ctx.treeData && Array.isArray(p.treeData) && p.treeData.length > 0) {
-                ctx.treeData = p.treeData;
+            const vp = vnode.props || comp.vnode?.props || {};
+            const hasTree = Array.isArray(p.treeData) && p.treeData.length > 0;
+            const hasVpTree = Array.isArray(vp.treeData) && vp.treeData.length > 0;
+            if (!ctx.treeData && (hasTree || hasVpTree)) {
+                ctx.treeData = hasTree ? p.treeData : vp.treeData;
             }
-            if (!ctx.onSubmitCourseLearningContent && typeof p.onSubmitCourseLearningContent === 'function') {
-                ctx.onSubmitCourseLearningContent = p.onSubmitCourseLearningContent;
+            // Vue 3 中 emits 回调（如 onSelectNode）挂载在 vnode.props 而非 comp.props
+            const selectFn = typeof vp.onSelectNode === 'function'
+                ? vp.onSelectNode
+                : (typeof p.onSelectNode === 'function' ? p.onSelectNode : null);
+            if (selectFn) {
+                if ((hasTree || hasVpTree) && !ctx.onSelectNodePreferred) {
+                    ctx.onSelectNode = selectFn;
+                    ctx.onSelectNodePreferred = true;
+                } else if (!ctx.onSelectNode) {
+                    ctx.onSelectNode = selectFn;
+                }
             }
-            if (!ctx.onLoadChallengeResult && typeof p.onLoadChallengeResult === 'function') {
-                ctx.onLoadChallengeResult = p.onLoadChallengeResult;
+            const submitContentFn = typeof p.onSubmitCourseLearningContent === 'function'
+                ? p.onSubmitCourseLearningContent
+                : (typeof vp.onSubmitCourseLearningContent === 'function' ? vp.onSubmitCourseLearningContent : null);
+            if (!ctx.onSubmitCourseLearningContent && submitContentFn) {
+                ctx.onSubmitCourseLearningContent = submitContentFn;
+            }
+            const challengeFn = typeof p.onLoadChallengeResult === 'function'
+                ? p.onLoadChallengeResult
+                : (typeof vp.onLoadChallengeResult === 'function' ? vp.onLoadChallengeResult : null);
+            if (!ctx.onLoadChallengeResult && challengeFn) {
+                ctx.onLoadChallengeResult = challengeFn;
             }
             if (comp.subTree) walk(comp.subTree);
         }
@@ -251,7 +274,7 @@ function findReaderVueContext() {
     }
 
     for (const r of roots) walk(r);
-    return (ctx.treeData || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
+    return (ctx.treeData || ctx.onSelectNode || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
 }
 
 // 复刻站点 catalog-progress 聚合逻辑：自底向上重算各父级节点进度百分比
@@ -282,6 +305,187 @@ function recalcCatalogTreeProgress(tree) {
     for (const root of tree || []) walk(root);
 }
 
+// 就地将最新目录进度同步到 Vue 响应式 treeData
+function syncSidebarTreeData(latestTree, vueCtx) {
+    if (!vueCtx?.treeData || !Array.isArray(latestTree) || !latestTree.length) return false;
+    const byId = new Map();
+    const indexNodes = (nodes) => {
+        for (const n of nodes || []) {
+            if (n && n.id !== undefined) byId.set(Number(n.id), n);
+            if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
+        }
+    };
+    indexNodes(latestTree);
+
+    const applyNodes = (nodes) => {
+        for (const n of nodes || []) {
+            const fresh = byId.get(Number(n.id));
+            if (fresh) {
+                if (fresh.progress !== undefined) n.progress = fresh.progress;
+                if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
+                if (fresh.lock !== undefined) n.lock = fresh.lock;
+                if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
+            }
+            if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
+        }
+    };
+    applyNodes(vueCtx.treeData);
+    recalcCatalogTreeProgress(vueCtx.treeData);
+    return true;
+}
+
+// 按与站点翻页完全一致的深度优先先序展平目录页节点
+function flattenCatalogPages(treeData, courseDetail) {
+    const raw = [];
+    const dfs = (nodes) => {
+        for (const n of nodes || []) {
+            if (!n || n.id === undefined || n.id === null) continue;
+            raw.push(n);
+            if (Array.isArray(n.children) && n.children.length) dfs(n.children);
+        }
+    };
+    dfs(Array.isArray(treeData) ? treeData : []);
+
+    let order = 0;
+    const pages = [];
+    for (const n of raw) {
+        if (Number(n.contentFlag) !== 0) {
+            order += 1;
+            pages.push({
+                id: Number(n.id),
+                title: String(n.title || n.name || '').trim(),
+                order,
+                auth: n.auth,
+                preview: n.preview,
+                lock: Number(n.lock || 0),
+                progress: n.progress,
+                currentProgress: n.currentProgress,
+                currentStudyItemNum: n.currentStudyItemNum
+            });
+        }
+    }
+
+    const isAuthedCourse = courseDetail?.auth === undefined || Number(courseDetail?.auth) === 1;
+    if (isAuthedCourse) {
+        return pages.filter((p) => p.auth !== 0);
+    }
+    const previewPages = pages.filter((p) => Number(p.preview) === 1);
+    return previewPages.length ? previewPages : pages.slice(0, 1);
+}
+
+// 判断目录节点是否为“有学习任务且尚未 100% 完成”的学习点（自动排除侧栏显示 -- 的纯静态展示页）
+function isCatalogNodeUnfinished(node) {
+    if (!node) return false;
+    if (node.currentStudyItemNum !== undefined && node.currentStudyItemNum !== null) {
+        if (Number(node.currentStudyItemNum) <= 0) return false;
+    }
+    const rawProg = node.currentProgress !== undefined && node.currentProgress !== null
+        ? node.currentProgress
+        : node.progress;
+    const prog = Number(rawProg);
+    return !Number.isFinite(prog) || Math.round(prog) < 100;
+}
+
+// 按课程目录顺序查找第一个未完成的学习节点（可选从某节点之后继续顺序查找）
+export async function findFirstUnfinishedCatalogNode({
+    bizId,
+    readerType,
+    courseDetail,
+    excludeIds = null,
+    afterCatalogId = 0,
+    apiOpts = {}
+}) {
+    if (readerType === 'textbook') return null;
+    const latestTree = await getCatalogList(bizId, apiOpts);
+    if (!Array.isArray(latestTree) || !latestTree.length) return null;
+
+    // 顺手同步侧栏进度与闯关解锁状态，确保跳转前 Vue 内部 we/be 已最新
+    const vueCtx = findReaderVueContext();
+    if (vueCtx?.treeData) {
+        syncSidebarTreeData(latestTree, vueCtx);
+    }
+
+    const pages = flattenCatalogPages(latestTree, courseDetail);
+    if (!pages.length) return null;
+
+    let startIdx = 0;
+    if (afterCatalogId) {
+        const curIdx = pages.findIndex((p) => p.id === Number(afterCatalogId));
+        if (curIdx !== -1) startIdx = curIdx + 1;
+    }
+
+    let hasLockedUnfinished = false;
+    let hasExcludedUnfinished = false;
+
+    for (let i = startIdx; i < pages.length; i++) {
+        const page = pages[i];
+        if (!isCatalogNodeUnfinished(page)) continue;
+        if (page.lock) {
+            hasLockedUnfinished = true;
+            continue;
+        }
+        if (excludeIds && excludeIds.has(page.id)) {
+            hasExcludedUnfinished = true;
+            continue;
+        }
+        return {
+            node: page,
+            index: i,
+            total: pages.length,
+            allDone: false,
+            hasLockedUnfinished,
+            hasExcludedUnfinished
+        };
+    }
+
+    return {
+        node: null,
+        index: -1,
+        total: pages.length,
+        allDone: !hasLockedUnfinished && !hasExcludedUnfinished,
+        hasLockedUnfinished,
+        hasExcludedUnfinished
+    };
+}
+
+// 无刷新直跳到指定目录节点，并等待对应章节 DOM 加载完成
+export async function jumpToCatalogNode(targetCatalogId, shouldStop) {
+    const targetId = Number(targetCatalogId);
+    if (!targetId) return { ok: false, reason: 'invalid-target' };
+    if (getActiveCatalogId() === targetId && !document.querySelector('.chapter-loading, .exercise-loading')) {
+        return { ok: true, catalogId: targetId, alreadyHere: true };
+    }
+
+    const vueCtx = findReaderVueContext();
+    if (!vueCtx?.onSelectNode) {
+        return { ok: false, reason: 'no-vue-jump' };
+    }
+
+    try {
+        await vueCtx.onSelectNode(targetId);
+    } catch (e) {
+        console.warn('[Yun] Vue onSelectNode 跳转异常:', e);
+        return { ok: false, reason: 'jump-error' };
+    }
+
+    await sleep(250);
+    for (let i = 0; i < 40; i++) {
+        if (shouldStop && shouldStop()) return { ok: false, reason: 'stopped' };
+        const nowId = getActiveCatalogId();
+        const loading = document.querySelector('.chapter-loading, .exercise-loading');
+        if (nowId === targetId && !loading) {
+            await sleep(350);
+            return { ok: true, catalogId: targetId };
+        }
+        await sleep(250);
+    }
+
+    const finalId = getActiveCatalogId();
+    return finalId === targetId
+        ? { ok: true, catalogId: targetId }
+        : { ok: false, reason: 'jump-timeout', catalogId: finalId };
+}
+
 // 实时同步目录侧栏的进度圆环（0% → ✓ / 100%）与闯关解锁状态，无需刷新整页
 export async function refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts }) {
     if (readerType === 'textbook') return false;
@@ -290,30 +494,7 @@ export async function refreshSidebarProgress({ bizId, readerType, catalogId, las
         // 1. 拉取后端最新目录进度并就地更新 Vue 响应式 treeData（零额外 POST 请求）
         if (vueCtx?.treeData) {
             const latestTree = await getCatalogList(bizId, apiOpts);
-            if (Array.isArray(latestTree) && latestTree.length) {
-                const byId = new Map();
-                const indexNodes = (nodes) => {
-                    for (const n of nodes || []) {
-                        if (n && n.id !== undefined) byId.set(Number(n.id), n);
-                        if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
-                    }
-                };
-                indexNodes(latestTree);
-
-                const applyNodes = (nodes) => {
-                    for (const n of nodes || []) {
-                        const fresh = byId.get(Number(n.id));
-                        if (fresh) {
-                            if (fresh.progress !== undefined) n.progress = fresh.progress;
-                            if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
-                            if (fresh.lock !== undefined) n.lock = fresh.lock;
-                            if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
-                        }
-                        if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
-                    }
-                };
-                applyNodes(vueCtx.treeData);
-                recalcCatalogTreeProgress(vueCtx.treeData);
+            if (syncSidebarTreeData(latestTree, vueCtx)) {
                 return true;
             }
         }

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.5.3
+// @version     0.5.4
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -1921,7 +1921,7 @@ function pokeActivity() {
     } catch {}
 }
 
-// 查找 Vue 3 阅读器组件树中的响应式目录与进度刷新回调（兼容生产构建）
+// 查找 Vue 3 阅读器组件树中的响应式目录、节点跳转与进度刷新回调（兼容生产构建）
 function findReaderVueContext() {
     const appEl = document.getElementById('app');
     const roots = [
@@ -1934,6 +1934,8 @@ function findReaderVueContext() {
     const visited = new Set();
     const ctx = {
         treeData: null,
+        onSelectNode: null,
+        onSelectNodePreferred: false,
         onSubmitCourseLearningContent: null,
         onLoadChallengeResult: null
     };
@@ -1944,14 +1946,35 @@ function findReaderVueContext() {
         const comp = vnode.component;
         if (comp) {
             const p = comp.props || {};
-            if (!ctx.treeData && Array.isArray(p.treeData) && p.treeData.length > 0) {
-                ctx.treeData = p.treeData;
+            const vp = vnode.props || comp.vnode?.props || {};
+            const hasTree = Array.isArray(p.treeData) && p.treeData.length > 0;
+            const hasVpTree = Array.isArray(vp.treeData) && vp.treeData.length > 0;
+            if (!ctx.treeData && (hasTree || hasVpTree)) {
+                ctx.treeData = hasTree ? p.treeData : vp.treeData;
             }
-            if (!ctx.onSubmitCourseLearningContent && typeof p.onSubmitCourseLearningContent === 'function') {
-                ctx.onSubmitCourseLearningContent = p.onSubmitCourseLearningContent;
+            // Vue 3 中 emits 回调（如 onSelectNode）挂载在 vnode.props 而非 comp.props
+            const selectFn = typeof vp.onSelectNode === 'function'
+                ? vp.onSelectNode
+                : (typeof p.onSelectNode === 'function' ? p.onSelectNode : null);
+            if (selectFn) {
+                if ((hasTree || hasVpTree) && !ctx.onSelectNodePreferred) {
+                    ctx.onSelectNode = selectFn;
+                    ctx.onSelectNodePreferred = true;
+                } else if (!ctx.onSelectNode) {
+                    ctx.onSelectNode = selectFn;
+                }
             }
-            if (!ctx.onLoadChallengeResult && typeof p.onLoadChallengeResult === 'function') {
-                ctx.onLoadChallengeResult = p.onLoadChallengeResult;
+            const submitContentFn = typeof p.onSubmitCourseLearningContent === 'function'
+                ? p.onSubmitCourseLearningContent
+                : (typeof vp.onSubmitCourseLearningContent === 'function' ? vp.onSubmitCourseLearningContent : null);
+            if (!ctx.onSubmitCourseLearningContent && submitContentFn) {
+                ctx.onSubmitCourseLearningContent = submitContentFn;
+            }
+            const challengeFn = typeof p.onLoadChallengeResult === 'function'
+                ? p.onLoadChallengeResult
+                : (typeof vp.onLoadChallengeResult === 'function' ? vp.onLoadChallengeResult : null);
+            if (!ctx.onLoadChallengeResult && challengeFn) {
+                ctx.onLoadChallengeResult = challengeFn;
             }
             if (comp.subTree) walk(comp.subTree);
         }
@@ -1965,7 +1988,7 @@ function findReaderVueContext() {
     }
 
     for (const r of roots) walk(r);
-    return (ctx.treeData || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
+    return (ctx.treeData || ctx.onSelectNode || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
 }
 
 // 复刻站点 catalog-progress 聚合逻辑：自底向上重算各父级节点进度百分比
@@ -1996,6 +2019,187 @@ function recalcCatalogTreeProgress(tree) {
     for (const root of tree || []) walk(root);
 }
 
+// 就地将最新目录进度同步到 Vue 响应式 treeData
+function syncSidebarTreeData(latestTree, vueCtx) {
+    if (!vueCtx?.treeData || !Array.isArray(latestTree) || !latestTree.length) return false;
+    const byId = new Map();
+    const indexNodes = (nodes) => {
+        for (const n of nodes || []) {
+            if (n && n.id !== undefined) byId.set(Number(n.id), n);
+            if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
+        }
+    };
+    indexNodes(latestTree);
+
+    const applyNodes = (nodes) => {
+        for (const n of nodes || []) {
+            const fresh = byId.get(Number(n.id));
+            if (fresh) {
+                if (fresh.progress !== undefined) n.progress = fresh.progress;
+                if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
+                if (fresh.lock !== undefined) n.lock = fresh.lock;
+                if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
+            }
+            if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
+        }
+    };
+    applyNodes(vueCtx.treeData);
+    recalcCatalogTreeProgress(vueCtx.treeData);
+    return true;
+}
+
+// 按与站点翻页完全一致的深度优先先序展平目录页节点
+function flattenCatalogPages(treeData, courseDetail) {
+    const raw = [];
+    const dfs = (nodes) => {
+        for (const n of nodes || []) {
+            if (!n || n.id === undefined || n.id === null) continue;
+            raw.push(n);
+            if (Array.isArray(n.children) && n.children.length) dfs(n.children);
+        }
+    };
+    dfs(Array.isArray(treeData) ? treeData : []);
+
+    let order = 0;
+    const pages = [];
+    for (const n of raw) {
+        if (Number(n.contentFlag) !== 0) {
+            order += 1;
+            pages.push({
+                id: Number(n.id),
+                title: String(n.title || n.name || '').trim(),
+                order,
+                auth: n.auth,
+                preview: n.preview,
+                lock: Number(n.lock || 0),
+                progress: n.progress,
+                currentProgress: n.currentProgress,
+                currentStudyItemNum: n.currentStudyItemNum
+            });
+        }
+    }
+
+    const isAuthedCourse = courseDetail?.auth === undefined || Number(courseDetail?.auth) === 1;
+    if (isAuthedCourse) {
+        return pages.filter((p) => p.auth !== 0);
+    }
+    const previewPages = pages.filter((p) => Number(p.preview) === 1);
+    return previewPages.length ? previewPages : pages.slice(0, 1);
+}
+
+// 判断目录节点是否为“有学习任务且尚未 100% 完成”的学习点（自动排除侧栏显示 -- 的纯静态展示页）
+function isCatalogNodeUnfinished(node) {
+    if (!node) return false;
+    if (node.currentStudyItemNum !== undefined && node.currentStudyItemNum !== null) {
+        if (Number(node.currentStudyItemNum) <= 0) return false;
+    }
+    const rawProg = node.currentProgress !== undefined && node.currentProgress !== null
+        ? node.currentProgress
+        : node.progress;
+    const prog = Number(rawProg);
+    return !Number.isFinite(prog) || Math.round(prog) < 100;
+}
+
+// 按课程目录顺序查找第一个未完成的学习节点（可选从某节点之后继续顺序查找）
+async function findFirstUnfinishedCatalogNode({
+    bizId,
+    readerType,
+    courseDetail,
+    excludeIds = null,
+    afterCatalogId = 0,
+    apiOpts = {}
+}) {
+    if (readerType === 'textbook') return null;
+    const latestTree = await getCatalogList(bizId, apiOpts);
+    if (!Array.isArray(latestTree) || !latestTree.length) return null;
+
+    // 顺手同步侧栏进度与闯关解锁状态，确保跳转前 Vue 内部 we/be 已最新
+    const vueCtx = findReaderVueContext();
+    if (vueCtx?.treeData) {
+        syncSidebarTreeData(latestTree, vueCtx);
+    }
+
+    const pages = flattenCatalogPages(latestTree, courseDetail);
+    if (!pages.length) return null;
+
+    let startIdx = 0;
+    if (afterCatalogId) {
+        const curIdx = pages.findIndex((p) => p.id === Number(afterCatalogId));
+        if (curIdx !== -1) startIdx = curIdx + 1;
+    }
+
+    let hasLockedUnfinished = false;
+    let hasExcludedUnfinished = false;
+
+    for (let i = startIdx; i < pages.length; i++) {
+        const page = pages[i];
+        if (!isCatalogNodeUnfinished(page)) continue;
+        if (page.lock) {
+            hasLockedUnfinished = true;
+            continue;
+        }
+        if (excludeIds && excludeIds.has(page.id)) {
+            hasExcludedUnfinished = true;
+            continue;
+        }
+        return {
+            node: page,
+            index: i,
+            total: pages.length,
+            allDone: false,
+            hasLockedUnfinished,
+            hasExcludedUnfinished
+        };
+    }
+
+    return {
+        node: null,
+        index: -1,
+        total: pages.length,
+        allDone: !hasLockedUnfinished && !hasExcludedUnfinished,
+        hasLockedUnfinished,
+        hasExcludedUnfinished
+    };
+}
+
+// 无刷新直跳到指定目录节点，并等待对应章节 DOM 加载完成
+async function jumpToCatalogNode(targetCatalogId, shouldStop) {
+    const targetId = Number(targetCatalogId);
+    if (!targetId) return { ok: false, reason: 'invalid-target' };
+    if (getActiveCatalogId() === targetId && !document.querySelector('.chapter-loading, .exercise-loading')) {
+        return { ok: true, catalogId: targetId, alreadyHere: true };
+    }
+
+    const vueCtx = findReaderVueContext();
+    if (!vueCtx?.onSelectNode) {
+        return { ok: false, reason: 'no-vue-jump' };
+    }
+
+    try {
+        await vueCtx.onSelectNode(targetId);
+    } catch (e) {
+        console.warn('[Yun] Vue onSelectNode 跳转异常:', e);
+        return { ok: false, reason: 'jump-error' };
+    }
+
+    await sleep(250);
+    for (let i = 0; i < 40; i++) {
+        if (shouldStop && shouldStop()) return { ok: false, reason: 'stopped' };
+        const nowId = getActiveCatalogId();
+        const loading = document.querySelector('.chapter-loading, .exercise-loading');
+        if (nowId === targetId && !loading) {
+            await sleep(350);
+            return { ok: true, catalogId: targetId };
+        }
+        await sleep(250);
+    }
+
+    const finalId = getActiveCatalogId();
+    return finalId === targetId
+        ? { ok: true, catalogId: targetId }
+        : { ok: false, reason: 'jump-timeout', catalogId: finalId };
+}
+
 // 实时同步目录侧栏的进度圆环（0% → ✓ / 100%）与闯关解锁状态，无需刷新整页
 async function refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts }) {
     if (readerType === 'textbook') return false;
@@ -2004,30 +2208,7 @@ async function refreshSidebarProgress({ bizId, readerType, catalogId, lastConten
         // 1. 拉取后端最新目录进度并就地更新 Vue 响应式 treeData（零额外 POST 请求）
         if (vueCtx?.treeData) {
             const latestTree = await getCatalogList(bizId, apiOpts);
-            if (Array.isArray(latestTree) && latestTree.length) {
-                const byId = new Map();
-                const indexNodes = (nodes) => {
-                    for (const n of nodes || []) {
-                        if (n && n.id !== undefined) byId.set(Number(n.id), n);
-                        if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
-                    }
-                };
-                indexNodes(latestTree);
-
-                const applyNodes = (nodes) => {
-                    for (const n of nodes || []) {
-                        const fresh = byId.get(Number(n.id));
-                        if (fresh) {
-                            if (fresh.progress !== undefined) n.progress = fresh.progress;
-                            if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
-                            if (fresh.lock !== undefined) n.lock = fresh.lock;
-                            if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
-                        }
-                        if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
-                    }
-                };
-                applyNodes(vueCtx.treeData);
-                recalcCatalogTreeProgress(vueCtx.treeData);
+            if (syncSidebarTreeData(latestTree, vueCtx)) {
                 return true;
             }
         }
@@ -2871,7 +3052,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.5.3" : 0);
+    ( true ? "0.5.4" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -3113,9 +3294,87 @@ async function runAutoLoop() {
         if (isNewReaderPage()) {
             await ensurePaginationMode();
 
+            // 等待页面章节就绪（防止刚进页面立即点全自动时 DOM 尚未挂载）
+            for (let i = 0; i < 20 && running && !getActiveCatalogId(); i++) {
+                await sleep(250);
+            }
+            if (!running) {
+                setMainStatus('已手动停止');
+                setStepStatus('');
+                return;
+            }
+
+            const route = parseReaderRoute();
+            const apiOpts = { shouldStop, onStatus: setStepStatus };
+            let courseDetail = null;
+            if (route) {
+                try {
+                    courseDetail = route.readerType === 'textbook'
+                        ? await getTextbookDetail(route.bizId, apiOpts)
+                        : await getCourseDetail(route.bizId, apiOpts);
+                    updateMetaDisplay(courseDetail);
+                } catch {}
+            }
+
+            if (courseDetail?.courseStatus === -1 || courseDetail?.publicCourseStatus === -1) {
+                setMainStatus('当前课程已结束，无法答题');
+                setStepStatus('');
+                return;
+            }
+
+            const visitedCatalogIds = new Set();
+
+            // 全自动默认逻辑：非重做模式下，无论当前停留在哪一页，先按目录顺序定位到第一个未学节点
+            if (route && route.readerType !== 'textbook' && !user_config.redo) {
+                setMainStatus('正在检测首个未学节点...');
+                setStepStatus('按目录顺序扫描课程进度');
+                try {
+                    const first = await findFirstUnfinishedCatalogNode({
+                        bizId: route.bizId,
+                        readerType: route.readerType,
+                        courseDetail,
+                        excludeIds: visitedCatalogIds,
+                        apiOpts
+                    });
+                    if (!running) {
+                        setMainStatus('已手动停止');
+                        setStepStatus('');
+                        return;
+                    }
+                    if (first) {
+                        if (first.allDone) {
+                            setMainStatus('全部学习点均已完成！');
+                            setStepStatus('如需重新作答，请勾选「重做已完成题目」');
+                            return;
+                        }
+                        if (!first.node && first.hasLockedUnfinished) {
+                            setMainStatus('剩余未学节点尚未解锁，已暂停');
+                            setStepStatus('闯关模式下请检查前置关卡正确率是否达标');
+                            return;
+                        }
+                        if (first.node && first.node.id !== getActiveCatalogId()) {
+                            const label = first.node.title
+                                ? `${first.node.title} (页 ${first.node.order}/${first.total})`
+                                : `页 ${first.node.order}/${first.total}`;
+                            setMainStatus('定位到首个未学节点');
+                            setStepStatus(`跳转至：${label}`);
+                            const jumped = await jumpToCatalogNode(first.node.id, shouldStop);
+                            if (!running || jumped.reason === 'stopped') {
+                                setMainStatus('已手动停止');
+                                setStepStatus('');
+                                return;
+                            }
+                            updateMetaDisplay(courseDetail);
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[Yun] 自动定位首个未学节点失败，将从当前页继续:', e);
+                }
+            }
+
             while (running) {
                 const prevCatalogId = getActiveCatalogId();
-                updateMetaDisplay();
+                updateMetaDisplay(courseDetail);
 
                 const res = await doNewPage({
                     onMainStatus: setMainStatus,
@@ -3123,7 +3382,10 @@ async function runAutoLoop() {
                     shouldStop,
                     refreshUi: false
                 });
-                updateMetaDisplay(res?.courseDetail);
+                if (res?.courseDetail) courseDetail = res.courseDetail;
+                updateMetaDisplay(courseDetail);
+                if (prevCatalogId) visitedCatalogIds.add(prevCatalogId);
+                if (res?.catalogId) visitedCatalogIds.add(Number(res.catalogId));
 
                 if (!running) {
                     setMainStatus('已手动停止');
@@ -3149,23 +3411,73 @@ async function runAutoLoop() {
                     break;
                 }
 
-                setStepStatus('正在切换下一页...');
-                const nav = await goToNextPage(prevCatalogId, shouldStop);
-                if (!nav.ok) {
-                    if (nav.reason === 'last-page') {
-                        setMainStatus('已到达最后一页，全部完成！');
-                        setStepStatus('');
-                    } else if (nav.reason === 'locked') {
-                        setMainStatus('下一页尚未解锁，已暂停');
-                        setStepStatus('闯关模式下请检查当前页正确率是否达标');
-                    } else if (nav.reason === 'stopped') {
-                        setMainStatus('已手动停止');
-                        setStepStatus('');
-                    } else {
-                        setMainStatus('无法自动翻页，已停止');
-                        setStepStatus('请确认左侧处于“翻页”阅读模式');
+                // 推进到下一个学习点：非重做模式下优先按目录顺序直达下一个未学节点（自动跳过中间已完成/静态页）
+                let handledJump = false;
+                if (route && route.readerType !== 'textbook' && !user_config.redo) {
+                    try {
+                        const nextUnfinished = await findFirstUnfinishedCatalogNode({
+                            bizId: route.bizId,
+                            readerType: route.readerType,
+                            courseDetail,
+                            excludeIds: visitedCatalogIds,
+                            afterCatalogId: prevCatalogId,
+                            apiOpts
+                        });
+                        if (!running) {
+                            setMainStatus('已手动停止');
+                            setStepStatus('');
+                            break;
+                        }
+                        if (nextUnfinished) {
+                            if (nextUnfinished.node) {
+                                const label = nextUnfinished.node.title
+                                    ? `${nextUnfinished.node.title} (页 ${nextUnfinished.node.order}/${nextUnfinished.total})`
+                                    : `页 ${nextUnfinished.node.order}/${nextUnfinished.total}`;
+                                setStepStatus(`切换至下一未学节点：${label}`);
+                                const jumped = await jumpToCatalogNode(nextUnfinished.node.id, shouldStop);
+                                if (jumped.ok) {
+                                    handledJump = true;
+                                } else if (jumped.reason === 'stopped') {
+                                    setMainStatus('已手动停止');
+                                    setStepStatus('');
+                                    break;
+                                }
+                            } else if (nextUnfinished.hasLockedUnfinished) {
+                                setMainStatus('下一页尚未解锁，已暂停');
+                                setStepStatus('闯关模式下请检查当前页正确率是否达标');
+                                break;
+                            } else {
+                                setMainStatus(nextUnfinished.hasExcludedUnfinished
+                                    ? '已遍历全部未学节点（部分未勾选题型已跳过）'
+                                    : '全部未学节点已完成！');
+                                setStepStatus('');
+                                break;
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Yun] 查找下一未学节点失败，回退逐页翻页:', e);
                     }
-                    break;
+                }
+
+                if (!handledJump) {
+                    setStepStatus('正在切换下一页...');
+                    const nav = await goToNextPage(prevCatalogId, shouldStop);
+                    if (!nav.ok) {
+                        if (nav.reason === 'last-page') {
+                            setMainStatus('已到达最后一页，全部完成！');
+                            setStepStatus('');
+                        } else if (nav.reason === 'locked') {
+                            setMainStatus('下一页尚未解锁，已暂停');
+                            setStepStatus('闯关模式下请检查当前页正确率是否达标');
+                        } else if (nav.reason === 'stopped') {
+                            setMainStatus('已手动停止');
+                            setStepStatus('');
+                        } else {
+                            setMainStatus('无法自动翻页，已停止');
+                            setStepStatus('请确认左侧处于“翻页”阅读模式');
+                        }
+                        break;
+                    }
                 }
             }
         } else if (isLegacyCoursePage()) {

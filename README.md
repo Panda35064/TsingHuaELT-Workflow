@@ -9,7 +9,7 @@
 全 24 种题型 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
-<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.5.3-76bad9"></a>
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.5.4-76bad9"></a>
 <img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
 <img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B-76bad9">
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
@@ -30,7 +30,7 @@
 1. 🧩 **全题型支持**：覆盖新版全部 24 种题型、复合/阅读理解混合子题，以及音视频/文本学习记录上报。
 2. 🎯 **自动试错满分**：自动识别自由/闯关模式与课程显答次数，试错拿标准答案后二次提交至 100% 正确率。
 3. 🎙️ **免麦口语评测**：内置驰声语音评测，无需麦克风即可完成跟读、单词、角色扮演与口语简答。
-4. 🔄 **单页 / 全自动双模式**：支持「做当前页」即时刷新状态，或「开始全自动」逐页挂机翻页。
+4. 🔄 **单页 / 全自动双模式**：支持「做当前页」即时刷新状态，或「开始全自动」自动定位首个未学节点并顺序推进。
 5. 🛡️ **防风控自动恢复**：内置防重复提交冷却与 `429` 限频自动倒计时续跑，移除失效外部 CDN 依赖。
 
 ## 📦 安装与快速开始
