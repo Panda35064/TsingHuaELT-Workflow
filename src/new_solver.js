@@ -1,15 +1,15 @@
-import { submitDelay, user_config } from './config';
+import { user_config } from './config';
 import { getRanWord, getRanPhrase, sleep, stripHtml, safeJsonParse } from './utils';
 import {
     getCourseDetail,
     getTextbookDetail,
+    getCatalogList,
     getChapterContent,
     getExerciseEcho,
     submitExerciseAnswer,
     submitLearningContent,
     loadChallengeResult,
     startRechallenge,
-    saveStudyTime,
     evaluateSpeech
 } from './elt_api';
 
@@ -205,6 +205,130 @@ export function pokeActivity() {
     try {
         window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 120, clientY: 120 }));
     } catch {}
+}
+
+// 查找 Vue 3 阅读器组件树中的响应式目录与进度刷新回调（兼容生产构建）
+function findReaderVueContext() {
+    const appEl = document.getElementById('app');
+    const roots = [
+        appEl?._vnode,
+        appEl?.__vue_app__?._container?._vnode,
+        appEl?.__vue_app__?._instance?.subTree
+    ].filter(Boolean);
+    if (!roots.length) return null;
+
+    const visited = new Set();
+    const ctx = {
+        treeData: null,
+        onSubmitCourseLearningContent: null,
+        onLoadChallengeResult: null
+    };
+
+    function walk(vnode) {
+        if (!vnode || typeof vnode !== 'object' || visited.has(vnode)) return;
+        visited.add(vnode);
+        const comp = vnode.component;
+        if (comp) {
+            const p = comp.props || {};
+            if (!ctx.treeData && Array.isArray(p.treeData) && p.treeData.length > 0) {
+                ctx.treeData = p.treeData;
+            }
+            if (!ctx.onSubmitCourseLearningContent && typeof p.onSubmitCourseLearningContent === 'function') {
+                ctx.onSubmitCourseLearningContent = p.onSubmitCourseLearningContent;
+            }
+            if (!ctx.onLoadChallengeResult && typeof p.onLoadChallengeResult === 'function') {
+                ctx.onLoadChallengeResult = p.onLoadChallengeResult;
+            }
+            if (comp.subTree) walk(comp.subTree);
+        }
+        if (Array.isArray(vnode.children)) {
+            for (const c of vnode.children) walk(c);
+        }
+        if (Array.isArray(vnode.dynamicChildren)) {
+            for (const c of vnode.dynamicChildren) walk(c);
+        }
+        if (vnode.suspense?.activeBranch) walk(vnode.suspense.activeBranch);
+    }
+
+    for (const r of roots) walk(r);
+    return (ctx.treeData || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
+}
+
+// 复刻站点 catalog-progress 聚合逻辑：自底向上重算各父级节点进度百分比
+function recalcCatalogTreeProgress(tree) {
+    const clamp = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(Math.max(n, 0), 100) : 0;
+    };
+    const walk = (node) => {
+        let sum = 0;
+        let count = 0;
+        if (Number(node.currentStudyItemNum || 0) > 0) {
+            sum += clamp(node.currentProgress ?? node.progress);
+            count += 1;
+        }
+        if (Array.isArray(node.children)) {
+            for (const child of node.children) {
+                const r = walk(child);
+                sum += r.sum;
+                count += r.count;
+            }
+        }
+        if (count > 0) {
+            node.progress = Math.round(sum / count);
+        }
+        return { sum, count };
+    };
+    for (const root of tree || []) walk(root);
+}
+
+// 实时同步目录侧栏的进度圆环（0% → ✓ / 100%）与闯关解锁状态，无需刷新整页
+export async function refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts }) {
+    if (readerType === 'textbook') return false;
+    try {
+        const vueCtx = findReaderVueContext();
+        // 1. 拉取后端最新目录进度并就地更新 Vue 响应式 treeData（零额外 POST 请求）
+        if (vueCtx?.treeData) {
+            const latestTree = await getCatalogList(bizId, apiOpts);
+            if (Array.isArray(latestTree) && latestTree.length) {
+                const byId = new Map();
+                const indexNodes = (nodes) => {
+                    for (const n of nodes || []) {
+                        if (n && n.id !== undefined) byId.set(Number(n.id), n);
+                        if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
+                    }
+                };
+                indexNodes(latestTree);
+
+                const applyNodes = (nodes) => {
+                    for (const n of nodes || []) {
+                        const fresh = byId.get(Number(n.id));
+                        if (fresh) {
+                            if (fresh.progress !== undefined) n.progress = fresh.progress;
+                            if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
+                            if (fresh.lock !== undefined) n.lock = fresh.lock;
+                            if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
+                        }
+                        if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
+                    }
+                };
+                applyNodes(vueCtx.treeData);
+                recalcCatalogTreeProgress(vueCtx.treeData);
+                return true;
+            }
+        }
+        // 2. 兜底：若未定位到响应式 treeData，尝试调用站点原生学习记录回调触发目录刷新
+        if (vueCtx?.onSubmitCourseLearningContent && lastContentId) {
+            await vueCtx.onSubmitCourseLearningContent({
+                catalogId: Number(catalogId),
+                contentId: Number(lastContentId)
+            });
+            return true;
+        }
+    } catch (e) {
+        console.warn('[Yun] 刷新目录进度失败:', e);
+    }
+    return false;
 }
 
 // 题型映射到用户面板勾选项
@@ -780,9 +904,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 console.success('[Yun] 已获取到全部标准答案！');
                 break;
             }
-
-            // 防止过快触发 429
-            await sleep(submitDelay());
         }
     }
 
@@ -803,7 +924,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         if (user_config.autotryerr) {
             const improved = subjectiveLeaves.some((q) => !!buildCorrectAnswer(q, answerRecordMap.get(Number(q.id))?.answer));
             if (improved) {
-                await sleep(submitDelay());
                 if (onStepStatus) onStepStatus('主观题：填入参考答案再次提交...');
                 const secondItems = leaves.map((q) => {
                     const qid = Number(q.id);
@@ -822,7 +942,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
 
     // 最终提交正确答案（含 redo 模式强制重交一次）
     if (!isAllObjectiveCorrect() || !submittedThisRun) {
-        if (submittedThisRun) await sleep(submitDelay());
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
         if (onStepStatus) onStepStatus('正在提交最终正确答案...');
 
@@ -994,10 +1113,16 @@ export async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refres
         } catch {}
     }
 
-    // 4. 上报一次学习时长
-    try {
-        await saveStudyTime({ bizId, contentType, catalogId }, apiOpts);
-    } catch {}
+    // 4. 实时刷新目录侧栏进度圆环（0% → ✓ / 100%），无需手动刷新整页
+    if (doneCount > 0 || mediaHandled > 0) {
+        const lastContentId = exercises.length
+            ? Number(exercises[exercises.length - 1].id)
+            : (contentList.length ? Number(contentList[contentList.length - 1].id) : 0);
+        await refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts });
+    }
+
+    // 保持页面活跃（由站点自身每 10 秒定时器上报学时，避免额外重复 POST 触发 516）
+    pokeActivity();
 
     // 5. 若是单页手动模式且执行了提交，刷新页面视图立即显示绿色正确状态
     if (refreshUi && (doneCount > 0 || mediaHandled > 0)) {

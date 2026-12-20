@@ -456,7 +456,7 @@ function mountPanel() {
     if (!document.body) return;
     panelMounted = true;
 
-    console.capsule('视听说助手', 'v0.5.0 新版适配');
+    console.capsule('视听说助手', 'v0.5.1 新版适配');
     addStyleCompat(yun_css);
 
     const panel = document.createElement('div');
@@ -626,7 +626,7 @@ function setupSpaWatcher() {
 
 // 启动入口
 extendConsole(window.console, true);
-console.capsule('视听说', 'v0.5.0');
+console.capsule('视听说', 'v0.5.1');
 initHook();
 
 if (document.readyState === 'loading') {

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.5.0
+// @version     0.5.1
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -279,7 +279,7 @@ function updateUserConfig(saved) {
 const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
 // 共享运行时缓存（供新版 API 与旧版兼容模式使用）
-const hook_runtimeCache = {
+const runtimeCache = {
     authHeaders: {},
     courseDetailMap: new Map(),     // courseId -> detail
     catalogListMap: new Map(),      // courseId -> catalogTree
@@ -312,7 +312,7 @@ function indexOralItems(questionList) {
         if (Array.isArray(ext?.sentItems)) {
             for (const item of ext.sentItems) {
                 if (item?.text && item?.audio) {
-                    hook_runtimeCache.sentAudioByText.set(normalizeRefText(item.text), {
+                    runtimeCache.sentAudioByText.set(normalizeRefText(item.text), {
                         audioFileId: item.audio,
                         text: item.text
                     });
@@ -322,7 +322,7 @@ function indexOralItems(questionList) {
         if (Array.isArray(ext)) {
             for (const item of ext) {
                 if (item?.word && item?.audio) {
-                    hook_runtimeCache.sentAudioByText.set(normalizeRefText(item.word), {
+                    runtimeCache.sentAudioByText.set(normalizeRefText(item.word), {
                         audioFileId: item.audio,
                         text: item.word
                     });
@@ -345,28 +345,28 @@ function handleNewApiResponse(url, responseText) {
     // 课程详情
     const detailMatch = url.match(/\/elt-user\/(?:student\/)?course\/(\d+)\/detail/);
     if (detailMatch && json.data) {
-        hook_runtimeCache.courseDetailMap.set(detailMatch[1], json.data);
+        runtimeCache.courseDetailMap.set(detailMatch[1], json.data);
         return;
     }
 
     // 课程目录
     const catMatch = url.match(/\/elt-user\/course\/(\d+)\/catalog\/list/);
     if (catMatch && Array.isArray(json.data)) {
-        hook_runtimeCache.catalogListMap.set(catMatch[1], json.data);
+        runtimeCache.catalogListMap.set(catMatch[1], json.data);
         return;
     }
 
     // 章节内容列表
     const contentMatch = url.match(/\/elt-user\/textbook\/course\/(\d+)\/content\/(\d+)\/list/);
     if (contentMatch && Array.isArray(json.data)) {
-        hook_runtimeCache.contentListMap.set(`${contentMatch[1]}:${contentMatch[2]}`, json.data);
+        runtimeCache.contentListMap.set(`${contentMatch[1]}:${contentMatch[2]}`, json.data);
         return;
     }
 
     // 习题详情回显
     const echoMatch = url.match(/\/elt-user\/question\/echo\/content\/(\d+)\/answer/);
     if (echoMatch && json.data) {
-        hook_runtimeCache.exerciseEchoMap.set(Number(echoMatch[1]), json.data);
+        runtimeCache.exerciseEchoMap.set(Number(echoMatch[1]), json.data);
         indexOralItems(json.data.questionVOList);
     }
 }
@@ -456,10 +456,10 @@ function initHook() {
                         // 旧版接口兼容捕获
                         if (this._yunUri.startsWith('/tsenglish/resource/getUploadToken')) {
                             const data = JSON.parse(text);
-                            hook_runtimeCache.uploadToken = data?.object?.token || '';
+                            runtimeCache.uploadToken = data?.object?.token || '';
                         } else if (this._yunUri.startsWith('/tsenglish/exercise/recordDetail')) {
                             const data = JSON.parse(text);
-                            hook_runtimeCache.recordDetail = data?.object?.exercise || null;
+                            runtimeCache.recordDetail = data?.object?.exercise || null;
                         }
                     } catch {
                         // 忽略解析异常，确保不影响业务请求
@@ -475,7 +475,7 @@ function initHook() {
                     if (this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
                         const lower = String(name || '').toLowerCase();
                         if (lower.includes('token') || lower === 'x-client-trace-id' || lower === 'authorization') {
-                            hook_runtimeCache.authHeaders[name] = value;
+                            runtimeCache.authHeaders[name] = value;
                         }
                     }
                 } catch {}
@@ -495,13 +495,13 @@ function initHook() {
     // 4. Hook WebSocket（保留旧版自动回传标准语音，并跳过本脚本自己的直接 WS）
     try {
         const OriWS = pageWin.WebSocket;
-        hook_runtimeCache.originalWebSocket = OriWS;
+        runtimeCache.originalWebSocket = OriWS;
 
         class YunWebSocket extends OriWS {
             constructor(url, protocols) {
                 if (protocols !== undefined) super(url, protocols);
                 else super(url);
-                this._yunBypass = hook_runtimeCache.bypassWebSocket;
+                this._yunBypass = runtimeCache.bypassWebSocket;
                 this._yunIsLegacyChivox = typeof url === 'string' &&
                     url.startsWith('wss://cloud.chivox.com/en.sent.score') &&
                     !url.includes('eng.snt.G4');
@@ -517,7 +517,7 @@ function initHook() {
                         if (!this._doingTopic) return;
                         const topic = this._doingTopic;
                         this._doingTopic = undefined;
-                        fetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(hook_runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
+                        fetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
                             .then((r) => r.json())
                             .then((response) => {
                                 const audioUrl = response?.data?.PlayAuth;
@@ -548,7 +548,7 @@ function initHook() {
                         const json = JSON.parse(data);
                         if (json && 'request' in json && json.request?.refText) {
                             if (user_config.autorecord && json.audio) json.audio.audioType = 'mp3';
-                            const rd = hook_runtimeCache.recordDetail;
+                            const rd = runtimeCache.recordDetail;
                             if (rd) {
                                 if (!rd.sentItems && rd.exerciseList?.[0]?.sentItems) {
                                     rd.sentItems = rd.exerciseList.flatMap((ex) => ex.sentItems || []);
@@ -594,6 +594,98 @@ const CHIVOX_SDK = { version: '0x07020000', source: '4', protocol: '1' };
 let chivoxSignCache = null; // { app, expireAt }
 let cachedFallbackWav = null;
 
+// 智能防限频滑动窗口参数（平台 POST /question/submit/answer 实测阈值：约 3s 防重提交 + 10次/60s 触发 429）
+const SUBMIT_TS_STORAGE_KEY = '__yun_submit_timestamps__';
+const MIN_SUBMIT_GAP_MS = 4200;       // 两次提交最小间隔（+随机抖动，彻底避开 3s 防重提交锁）
+const SUBMIT_WINDOW_MS = 63000;       // 滑动窗口时长（略大于 60s）
+const MAX_SUBMITS_PER_WINDOW = 8;     // 单窗口上限 8 次（低于平台 10 次/分钟红线，彻底避免 429）
+const CONTENT_REPORT_GAP_MS = 1050;   // 学习内容上报最小间隔（对齐站点 1000ms 节流）
+let lastContentReportAt = 0;
+
+function loadSubmitTimestamps() {
+    const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+    try {
+        const raw = sessionStorage.getItem(SUBMIT_TS_STORAGE_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(arr)) {
+            return arr.map(Number).filter((t) => Number.isFinite(t) && t > cutoff).sort((a, b) => a - b);
+        }
+    } catch {}
+    return [];
+}
+
+function saveSubmitTimestamps(arr) {
+    try {
+        const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+        const clean = arr.filter((t) => t > cutoff).slice(-20);
+        sessionStorage.setItem(SUBMIT_TS_STORAGE_KEY, JSON.stringify(clean));
+    } catch {}
+}
+
+function recordSubmitTimestamp() {
+    const list = loadSubmitTimestamps();
+    list.push(Date.now());
+    saveSubmitTimestamps(list);
+}
+
+function pokePageActivity() {
+    try {
+        window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 120, clientY: 120 }));
+    } catch {}
+}
+
+async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
+    const now = Date.now();
+    const list = loadSubmitTimestamps();
+    const lastTs = list.length ? list[list.length - 1] : 0;
+    const jitter = Math.floor(Math.random() * 600);
+    const waitGap = lastTs ? (lastTs + MIN_SUBMIT_GAP_MS + jitter) - now : 0;
+    const waitWindow = list.length >= MAX_SUBMITS_PER_WINDOW
+        ? (list[list.length - MAX_SUBMITS_PER_WINDOW] + SUBMIT_WINDOW_MS + jitter) - now
+        : 0;
+    const waitMs = Math.max(waitGap, waitWindow);
+    if (waitMs <= 0) return;
+
+    const isWindowThrottle = waitWindow > waitGap;
+    const ok = await waitWithStop(waitMs, shouldStop, (sec) => {
+        pokePageActivity();
+        if (onStatus) {
+            onStatus(isWindowThrottle
+                ? `智能控速防限频，${sec}s 后提交...`
+                : `提交冷却中，${sec}s 后继续...`);
+        }
+    });
+    if (!ok) throw new Error('STOPPED');
+}
+
+async function refreshAuthToken() {
+    try {
+        const tokenHeaderName = localStorage.getItem('elt-user-token') || 'elt-user-token';
+        const token = localStorage.getItem('eltUserToken') || '';
+        const refreshToken = localStorage.getItem('eltsUserRefreshToken') || '';
+        if (!token || !refreshToken) return false;
+        const res = await fetch(`${API_BASE}/user/refresh/token`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [tokenHeaderName]: token,
+                'elt-user-refresh-token': refreshToken
+            },
+            body: '{}'
+        });
+        const json = await res.json();
+        if (json?.code === 200 && json?.data?.token) {
+            localStorage.setItem('eltUserToken', json.data.token);
+            if (json.data.refreshToken) {
+                localStorage.setItem('eltsUserRefreshToken', json.data.refreshToken);
+            }
+            runtimeCache.authHeaders[tokenHeaderName] = json.data.token;
+            return true;
+        }
+    } catch {}
+    return false;
+}
+
 const CHIVOX_CORE = {
     WORD: 'en.word.score',
     SENT: 'en.sent.score',
@@ -604,7 +696,7 @@ const CHIVOX_CORE = {
 function getAuthHeaders(extra = {}) {
     const headers = {
         'Accept-Language': localStorage.getItem('locale') || 'zh-CN',
-        ...hook_runtimeCache.authHeaders,
+        ...runtimeCache.authHeaders,
         ...extra
     };
     try {
@@ -671,20 +763,29 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
 
         const msgText = String(json?.message || '');
 
-        // 处理 429 频率限制（1分钟冷静期）
+        // 处理 429 频率限制（1分钟冷静期，同时清空窗口重新计数）
         if (res.status === 429 || json?.code === 429 || /1\s*分钟|过于频繁/.test(msgText)) {
             console.warning('[Yun] 触发平台 429 限频，自动等待 65 秒后重试...');
             const ok = await waitWithStop(65000, shouldStop, (sec) => {
+                pokePageActivity();
                 if (onStatus) onStatus(`触发限频(429)，${sec}s 后自动继续...`);
             });
+            saveSubmitTimestamps([]);
             if (!ok) throw new Error('STOPPED');
             continue;
         }
 
+        // 处理令牌过期（401 自动刷新一次后重试）
+        if ((res.status === 401 || json?.code === 401) && attempt === 0) {
+            const refreshed = await refreshAuthToken();
+            if (refreshed) continue;
+        }
+
         // 处理平台 3 秒防重复提交锁（请勿重复提交，请稍后重试）
         if (/重复提交|请勿重复|操作过于频繁|稍后重试/.test(msgText) && attempt < retries) {
-            console.warning('[Yun] 触发防重复提交冷却，等待 4 秒后自动重试...');
-            const ok = await waitWithStop(4000, shouldStop, (sec) => {
+            console.warning('[Yun] 触发防重复提交冷却，等待 4.5 秒后自动重试...');
+            const ok = await waitWithStop(4500, shouldStop, (sec) => {
+                pokePageActivity();
                 if (onStatus) onStatus(`防重复提交冷却，${sec}s 后自动重试...`);
             });
             if (!ok) throw new Error('STOPPED');
@@ -710,21 +811,21 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
 // ===========================================
 
 async function getCourseDetail(courseId, opts = {}) {
-    if (hook_runtimeCache.courseDetailMap.has(String(courseId))) {
-        return hook_runtimeCache.courseDetailMap.get(String(courseId));
+    if (runtimeCache.courseDetailMap.has(String(courseId))) {
+        return runtimeCache.courseDetailMap.get(String(courseId));
     }
     const data = await apiRequest('GET', `/course/${courseId}/detail`, undefined, opts);
-    if (data) hook_runtimeCache.courseDetailMap.set(String(courseId), data);
+    if (data) runtimeCache.courseDetailMap.set(String(courseId), data);
     return data;
 }
 
 async function getTextbookDetail(textbookId, opts = {}) {
     const key = `tb:${textbookId}`;
-    if (hook_runtimeCache.courseDetailMap.has(key)) {
-        return hook_runtimeCache.courseDetailMap.get(key);
+    if (runtimeCache.courseDetailMap.has(key)) {
+        return runtimeCache.courseDetailMap.get(key);
     }
     const data = await apiRequest('GET', `/textbook/${textbookId}/detail`, undefined, opts);
-    if (data) hook_runtimeCache.courseDetailMap.set(key, data);
+    if (data) runtimeCache.courseDetailMap.set(key, data);
     return data;
 }
 
@@ -743,7 +844,7 @@ async function getChapterContent(bizId, catalogId, contentType = 2, opts = {}) {
         }
         return { ...item, parsedContent: parsed };
     });
-    hook_runtimeCache.contentListMap.set(`${bizId}:${catalogId}`, list);
+    runtimeCache.contentListMap.set(`${bizId}:${catalogId}`, list);
     return list;
 }
 
@@ -754,15 +855,23 @@ async function getExerciseEcho(contentId, bizId, contentType = 2, opts = {}) {
         undefined,
         opts
     );
-    if (data) hook_runtimeCache.exerciseEchoMap.set(Number(contentId), data);
+    if (data) runtimeCache.exerciseEchoMap.set(Number(contentId), data);
     return data;
 }
 
 async function submitExerciseAnswer(payload, opts = {}) {
+    await waitForSubmitSlot(opts);
+    recordSubmitTimestamp();
     return apiRequest('POST', '/question/submit/answer', payload, opts);
 }
 
 async function submitLearningContent({ courseId, catalogId, contentId }, opts = {}) {
+    const gap = CONTENT_REPORT_GAP_MS - (Date.now() - lastContentReportAt);
+    if (gap > 0) {
+        const ok = await waitWithStop(gap, opts.shouldStop);
+        if (!ok) throw new Error('STOPPED');
+    }
+    lastContentReportAt = Date.now();
     return apiRequest(
         'POST',
         '/user/study/course/content/record',
@@ -1019,18 +1128,18 @@ function genUuid() {
 }
 
 function runChivoxWs(wsUrl, app, requestParams, wavBuf) {
-    const RawWS = hook_runtimeCache.originalWebSocket || window.WebSocket;
+    const RawWS = runtimeCache.originalWebSocket || window.WebSocket;
     return new Promise((resolve, reject) => {
-        hook_runtimeCache.bypassWebSocket = true;
+        runtimeCache.bypassWebSocket = true;
         let ws;
         try {
             ws = new RawWS(wsUrl);
         } catch (err) {
-            hook_runtimeCache.bypassWebSocket = false;
+            runtimeCache.bypassWebSocket = false;
             reject(err);
             return;
         }
-        hook_runtimeCache.bypassWebSocket = false;
+        runtimeCache.bypassWebSocket = false;
 
         let settled = false;
         const done = (fn, val) => {
@@ -1766,6 +1875,130 @@ function pokeActivity() {
     } catch {}
 }
 
+// 查找 Vue 3 阅读器组件树中的响应式目录与进度刷新回调（兼容生产构建）
+function findReaderVueContext() {
+    const appEl = document.getElementById('app');
+    const roots = [
+        appEl?._vnode,
+        appEl?.__vue_app__?._container?._vnode,
+        appEl?.__vue_app__?._instance?.subTree
+    ].filter(Boolean);
+    if (!roots.length) return null;
+
+    const visited = new Set();
+    const ctx = {
+        treeData: null,
+        onSubmitCourseLearningContent: null,
+        onLoadChallengeResult: null
+    };
+
+    function walk(vnode) {
+        if (!vnode || typeof vnode !== 'object' || visited.has(vnode)) return;
+        visited.add(vnode);
+        const comp = vnode.component;
+        if (comp) {
+            const p = comp.props || {};
+            if (!ctx.treeData && Array.isArray(p.treeData) && p.treeData.length > 0) {
+                ctx.treeData = p.treeData;
+            }
+            if (!ctx.onSubmitCourseLearningContent && typeof p.onSubmitCourseLearningContent === 'function') {
+                ctx.onSubmitCourseLearningContent = p.onSubmitCourseLearningContent;
+            }
+            if (!ctx.onLoadChallengeResult && typeof p.onLoadChallengeResult === 'function') {
+                ctx.onLoadChallengeResult = p.onLoadChallengeResult;
+            }
+            if (comp.subTree) walk(comp.subTree);
+        }
+        if (Array.isArray(vnode.children)) {
+            for (const c of vnode.children) walk(c);
+        }
+        if (Array.isArray(vnode.dynamicChildren)) {
+            for (const c of vnode.dynamicChildren) walk(c);
+        }
+        if (vnode.suspense?.activeBranch) walk(vnode.suspense.activeBranch);
+    }
+
+    for (const r of roots) walk(r);
+    return (ctx.treeData || ctx.onSubmitCourseLearningContent || ctx.onLoadChallengeResult) ? ctx : null;
+}
+
+// 复刻站点 catalog-progress 聚合逻辑：自底向上重算各父级节点进度百分比
+function recalcCatalogTreeProgress(tree) {
+    const clamp = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(Math.max(n, 0), 100) : 0;
+    };
+    const walk = (node) => {
+        let sum = 0;
+        let count = 0;
+        if (Number(node.currentStudyItemNum || 0) > 0) {
+            sum += clamp(node.currentProgress ?? node.progress);
+            count += 1;
+        }
+        if (Array.isArray(node.children)) {
+            for (const child of node.children) {
+                const r = walk(child);
+                sum += r.sum;
+                count += r.count;
+            }
+        }
+        if (count > 0) {
+            node.progress = Math.round(sum / count);
+        }
+        return { sum, count };
+    };
+    for (const root of tree || []) walk(root);
+}
+
+// 实时同步目录侧栏的进度圆环（0% → ✓ / 100%）与闯关解锁状态，无需刷新整页
+async function refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts }) {
+    if (readerType === 'textbook') return false;
+    try {
+        const vueCtx = findReaderVueContext();
+        // 1. 拉取后端最新目录进度并就地更新 Vue 响应式 treeData（零额外 POST 请求）
+        if (vueCtx?.treeData) {
+            const latestTree = await getCatalogList(bizId, apiOpts);
+            if (Array.isArray(latestTree) && latestTree.length) {
+                const byId = new Map();
+                const indexNodes = (nodes) => {
+                    for (const n of nodes || []) {
+                        if (n && n.id !== undefined) byId.set(Number(n.id), n);
+                        if (Array.isArray(n?.children) && n.children.length) indexNodes(n.children);
+                    }
+                };
+                indexNodes(latestTree);
+
+                const applyNodes = (nodes) => {
+                    for (const n of nodes || []) {
+                        const fresh = byId.get(Number(n.id));
+                        if (fresh) {
+                            if (fresh.progress !== undefined) n.progress = fresh.progress;
+                            if (fresh.currentProgress !== undefined) n.currentProgress = fresh.currentProgress;
+                            if (fresh.lock !== undefined) n.lock = fresh.lock;
+                            if (fresh.currentStudyItemNum !== undefined) n.currentStudyItemNum = fresh.currentStudyItemNum;
+                        }
+                        if (Array.isArray(n?.children) && n.children.length) applyNodes(n.children);
+                    }
+                };
+                applyNodes(vueCtx.treeData);
+                recalcCatalogTreeProgress(vueCtx.treeData);
+                return true;
+            }
+        }
+        // 2. 兜底：若未定位到响应式 treeData，尝试调用站点原生学习记录回调触发目录刷新
+        if (vueCtx?.onSubmitCourseLearningContent && lastContentId) {
+            await vueCtx.onSubmitCourseLearningContent({
+                catalogId: Number(catalogId),
+                contentId: Number(lastContentId)
+            });
+            return true;
+        }
+    } catch (e) {
+        console.warn('[Yun] 刷新目录进度失败:', e);
+    }
+    return false;
+}
+
 // 题型映射到用户面板勾选项
 function mapQuestionTypeToConfigKey(qType) {
     switch (qType) {
@@ -2339,9 +2572,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 console.success('[Yun] 已获取到全部标准答案！');
                 break;
             }
-
-            // 防止过快触发 429
-            await sleep(submitDelay());
         }
     }
 
@@ -2362,7 +2592,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         if (user_config.autotryerr) {
             const improved = subjectiveLeaves.some((q) => !!buildCorrectAnswer(q, answerRecordMap.get(Number(q.id))?.answer));
             if (improved) {
-                await sleep(submitDelay());
                 if (onStepStatus) onStepStatus('主观题：填入参考答案再次提交...');
                 const secondItems = leaves.map((q) => {
                     const qid = Number(q.id);
@@ -2381,7 +2610,6 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
 
     // 最终提交正确答案（含 redo 模式强制重交一次）
     if (!isAllObjectiveCorrect() || !submittedThisRun) {
-        if (submittedThisRun) await sleep(submitDelay());
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
         if (onStepStatus) onStepStatus('正在提交最终正确答案...');
 
@@ -2553,10 +2781,16 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
         } catch {}
     }
 
-    // 4. 上报一次学习时长
-    try {
-        await saveStudyTime({ bizId, contentType, catalogId }, apiOpts);
-    } catch {}
+    // 4. 实时刷新目录侧栏进度圆环（0% → ✓ / 100%），无需手动刷新整页
+    if (doneCount > 0 || mediaHandled > 0) {
+        const lastContentId = exercises.length
+            ? Number(exercises[exercises.length - 1].id)
+            : (contentList.length ? Number(contentList[contentList.length - 1].id) : 0);
+        await refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts });
+    }
+
+    // 保持页面活跃（由站点自身每 10 秒定时器上报学时，避免额外重复 POST 触发 516）
+    pokeActivity();
 
     // 5. 若是单页手动模式且执行了提交，刷新页面视图立即显示绿色正确状态
     if (refreshUi && (doneCount > 0 || mediaHandled > 0)) {
@@ -2928,7 +3162,7 @@ function updateMetaDisplay(courseDetail) {
     if (route) {
         if (badge) badge.textContent = '新版';
         const cacheKey = route.readerType === 'textbook' ? `tb:${route.bizId}` : String(route.bizId);
-        const detail = courseDetail || hook_runtimeCache.courseDetailMap.get(cacheKey);
+        const detail = courseDetail || runtimeCache.courseDetailMap.get(cacheKey);
         if (!detail && metaFetchingKey !== cacheKey) {
             metaFetchingKey = cacheKey;
             const loader = route.readerType === 'textbook'
@@ -3029,7 +3263,7 @@ function mountPanel() {
     if (!document.body) return;
     panelMounted = true;
 
-    console.capsule('视听说助手', 'v0.5.0 新版适配');
+    console.capsule('视听说助手', 'v0.5.1 新版适配');
     addStyleCompat(yun_css_namespaceObject);
 
     const panel = document.createElement('div');
@@ -3199,7 +3433,7 @@ function setupSpaWatcher() {
 
 // 启动入口
 extendConsole(window.console, true);
-console.capsule('视听说', 'v0.5.0');
+console.capsule('视听说', 'v0.5.1');
 initHook();
 
 if (document.readyState === 'loading') {

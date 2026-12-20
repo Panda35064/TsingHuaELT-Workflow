@@ -10,6 +10,98 @@ const CHIVOX_SDK = { version: '0x07020000', source: '4', protocol: '1' };
 let chivoxSignCache = null; // { app, expireAt }
 let cachedFallbackWav = null;
 
+// 智能防限频滑动窗口参数（平台 POST /question/submit/answer 实测阈值：约 3s 防重提交 + 10次/60s 触发 429）
+const SUBMIT_TS_STORAGE_KEY = '__yun_submit_timestamps__';
+const MIN_SUBMIT_GAP_MS = 4200;       // 两次提交最小间隔（+随机抖动，彻底避开 3s 防重提交锁）
+const SUBMIT_WINDOW_MS = 63000;       // 滑动窗口时长（略大于 60s）
+const MAX_SUBMITS_PER_WINDOW = 8;     // 单窗口上限 8 次（低于平台 10 次/分钟红线，彻底避免 429）
+const CONTENT_REPORT_GAP_MS = 1050;   // 学习内容上报最小间隔（对齐站点 1000ms 节流）
+let lastContentReportAt = 0;
+
+function loadSubmitTimestamps() {
+    const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+    try {
+        const raw = sessionStorage.getItem(SUBMIT_TS_STORAGE_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(arr)) {
+            return arr.map(Number).filter((t) => Number.isFinite(t) && t > cutoff).sort((a, b) => a - b);
+        }
+    } catch {}
+    return [];
+}
+
+function saveSubmitTimestamps(arr) {
+    try {
+        const cutoff = Date.now() - SUBMIT_WINDOW_MS;
+        const clean = arr.filter((t) => t > cutoff).slice(-20);
+        sessionStorage.setItem(SUBMIT_TS_STORAGE_KEY, JSON.stringify(clean));
+    } catch {}
+}
+
+function recordSubmitTimestamp() {
+    const list = loadSubmitTimestamps();
+    list.push(Date.now());
+    saveSubmitTimestamps(list);
+}
+
+function pokePageActivity() {
+    try {
+        window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 120, clientY: 120 }));
+    } catch {}
+}
+
+async function waitForSubmitSlot({ shouldStop = null, onStatus = null } = {}) {
+    const now = Date.now();
+    const list = loadSubmitTimestamps();
+    const lastTs = list.length ? list[list.length - 1] : 0;
+    const jitter = Math.floor(Math.random() * 600);
+    const waitGap = lastTs ? (lastTs + MIN_SUBMIT_GAP_MS + jitter) - now : 0;
+    const waitWindow = list.length >= MAX_SUBMITS_PER_WINDOW
+        ? (list[list.length - MAX_SUBMITS_PER_WINDOW] + SUBMIT_WINDOW_MS + jitter) - now
+        : 0;
+    const waitMs = Math.max(waitGap, waitWindow);
+    if (waitMs <= 0) return;
+
+    const isWindowThrottle = waitWindow > waitGap;
+    const ok = await waitWithStop(waitMs, shouldStop, (sec) => {
+        pokePageActivity();
+        if (onStatus) {
+            onStatus(isWindowThrottle
+                ? `智能控速防限频，${sec}s 后提交...`
+                : `提交冷却中，${sec}s 后继续...`);
+        }
+    });
+    if (!ok) throw new Error('STOPPED');
+}
+
+async function refreshAuthToken() {
+    try {
+        const tokenHeaderName = localStorage.getItem('elt-user-token') || 'elt-user-token';
+        const token = localStorage.getItem('eltUserToken') || '';
+        const refreshToken = localStorage.getItem('eltsUserRefreshToken') || '';
+        if (!token || !refreshToken) return false;
+        const res = await fetch(`${API_BASE}/user/refresh/token`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [tokenHeaderName]: token,
+                'elt-user-refresh-token': refreshToken
+            },
+            body: '{}'
+        });
+        const json = await res.json();
+        if (json?.code === 200 && json?.data?.token) {
+            localStorage.setItem('eltUserToken', json.data.token);
+            if (json.data.refreshToken) {
+                localStorage.setItem('eltsUserRefreshToken', json.data.refreshToken);
+            }
+            runtimeCache.authHeaders[tokenHeaderName] = json.data.token;
+            return true;
+        }
+    } catch {}
+    return false;
+}
+
 export const CHIVOX_CORE = {
     WORD: 'en.word.score',
     SENT: 'en.sent.score',
@@ -87,20 +179,29 @@ export async function apiRequest(method, path, body = undefined, opts = {}) {
 
         const msgText = String(json?.message || '');
 
-        // 处理 429 频率限制（1分钟冷静期）
+        // 处理 429 频率限制（1分钟冷静期，同时清空窗口重新计数）
         if (res.status === 429 || json?.code === 429 || /1\s*分钟|过于频繁/.test(msgText)) {
             console.warning('[Yun] 触发平台 429 限频，自动等待 65 秒后重试...');
             const ok = await waitWithStop(65000, shouldStop, (sec) => {
+                pokePageActivity();
                 if (onStatus) onStatus(`触发限频(429)，${sec}s 后自动继续...`);
             });
+            saveSubmitTimestamps([]);
             if (!ok) throw new Error('STOPPED');
             continue;
         }
 
+        // 处理令牌过期（401 自动刷新一次后重试）
+        if ((res.status === 401 || json?.code === 401) && attempt === 0) {
+            const refreshed = await refreshAuthToken();
+            if (refreshed) continue;
+        }
+
         // 处理平台 3 秒防重复提交锁（请勿重复提交，请稍后重试）
         if (/重复提交|请勿重复|操作过于频繁|稍后重试/.test(msgText) && attempt < retries) {
-            console.warning('[Yun] 触发防重复提交冷却，等待 4 秒后自动重试...');
-            const ok = await waitWithStop(4000, shouldStop, (sec) => {
+            console.warning('[Yun] 触发防重复提交冷却，等待 4.5 秒后自动重试...');
+            const ok = await waitWithStop(4500, shouldStop, (sec) => {
+                pokePageActivity();
                 if (onStatus) onStatus(`防重复提交冷却，${sec}s 后自动重试...`);
             });
             if (!ok) throw new Error('STOPPED');
@@ -175,10 +276,18 @@ export async function getExerciseEcho(contentId, bizId, contentType = 2, opts = 
 }
 
 export async function submitExerciseAnswer(payload, opts = {}) {
+    await waitForSubmitSlot(opts);
+    recordSubmitTimestamp();
     return apiRequest('POST', '/question/submit/answer', payload, opts);
 }
 
 export async function submitLearningContent({ courseId, catalogId, contentId }, opts = {}) {
+    const gap = CONTENT_REPORT_GAP_MS - (Date.now() - lastContentReportAt);
+    if (gap > 0) {
+        const ok = await waitWithStop(gap, opts.shouldStop);
+        if (!ok) throw new Error('STOPPED');
+    }
+    lastContentReportAt = Date.now();
     return apiRequest(
         'POST',
         '/user/study/course/content/record',
