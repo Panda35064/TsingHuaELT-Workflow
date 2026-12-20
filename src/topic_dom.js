@@ -404,5 +404,6 @@ export async function doTF() {
 
 export let setStatus = async (t)=> {
     console.log('[~] 答题:', t);
-    $('#dom_status').text(''+t);
+    const el = document.getElementById('dom_status');
+    if (el) el.textContent = '' + t;
 };

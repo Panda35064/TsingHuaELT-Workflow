@@ -1,6 +1,5 @@
 const path = require('path');
 const WebpackUserscript = require('webpack-userscript');
-// const dev = process.env.NODE_ENV === 'development';
 let dev = false;
 
 module.exports = {
@@ -29,22 +28,36 @@ module.exports = {
     },
     plugins: [
         new WebpackUserscript({
-            headers(data) { return {
-                name: '清华社视听说2023 - 自动答题',
-                namespace: 'lcandy2.tsinghuasts',
-                include: ['*://www.tsinghuaelt.com/*'],
-                "run-at": 'document-start',
-                grant: ['GM.addStyle', 'GM.setValue', 'GM.getValue', 'GM.deleteValue', 'GM_xmlhttpRequest'],
-                version: data.version,
-                description: '解放你的双手',
-                author: 'lcandy2',
-                license: 'GPL3.0',
-                icon: 'https://www.tsinghuaelt.com/favicon.ico',
-                require: [
-                    'https://cdn.staticfile.org/jquery/3.5.1/jquery.min.js'
-                ],
-                connect: ['*']
-            }},
+            headers(data) {
+                return {
+                    name: '清华社英语在线 - 自动答题 (新版适配)',
+                    namespace: 'lcandy2.tsinghuasts',
+                    match: ['*://www.tsinghuaelt.com/*'],
+                    include: ['*://www.tsinghuaelt.com/*'],
+                    'run-at': 'document-start',
+                    grant: [
+                        'GM.addStyle',
+                        'GM.setValue',
+                        'GM.getValue',
+                        'GM.deleteValue',
+                        'GM_xmlhttpRequest',
+                        'unsafeWindow'
+                    ],
+                    version: data.version,
+                    description: '适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测',
+                    author: 'Panda君',
+                    license: 'GPL3.0',
+                    icon: 'https://www.tsinghuaelt.com/favicon.ico',
+                    connect: [
+                        'zhjyapi.tsinghuaelt.com',
+                        'vodbj.wqketang.com',
+                        'eltfile.tsinghuaelt.com',
+                        'cloud.chivox.com',
+                        'open.izhixue.cn',
+                        '*'
+                    ]
+                };
+            },
             proxyScript: {
                 baseUrl: 'https://localhost:9000',
                 filename: 'main.proxy.user.js',
@@ -54,20 +67,20 @@ module.exports = {
     ],
     resolve: {
         fallback: {
-            "fs": false,
-            "path": false,
-            "os": false,
-            "crypto": false,
-            "stream": false,
-            "http": false,
-            "tls": false,
-            "zlib": false,
-            "https": false,
-            "net": false,
-            "worker_threads": false
+            fs: false,
+            path: false,
+            os: false,
+            crypto: false,
+            stream: false,
+            http: false,
+            tls: false,
+            zlib: false,
+            https: false,
+            net: false,
+            worker_threads: false
         },
-        modules: [path.resolve(__dirname, '/src'), 'node_modules/'],
+        modules: [path.resolve(__dirname, 'src'), 'node_modules/'],
         descriptionFiles: ['package.json'],
-        extensions : ['.js', '.ts']
+        extensions: ['.js', '.ts']
     }
-}
+};

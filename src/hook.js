@@ -1,224 +1,305 @@
-import { user_config } from './config'
-import { sleep } from './utils'
-let uploadToken, recordDetail;
+import { user_config } from './config';
+import { sleep } from './utils';
+
+const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+// 共享运行时缓存（供新版 API 与旧版兼容模式使用）
+export const runtimeCache = {
+    authHeaders: {},
+    courseDetailMap: new Map(),     // courseId -> detail
+    catalogListMap: new Map(),      // courseId -> catalogTree
+    contentListMap: new Map(),      // `${bizId}:${catalogId}` -> contentList
+    exerciseEchoMap: new Map(),     // contentId -> echoData
+    sentAudioByText: new Map(),     // normalizedText -> { audioFileId, text }
+    bypassWebSocket: false,         // 本脚本主动建立的 Chivox WS 不被 Hook 拦截
+    originalWebSocket: pageWin.WebSocket,
+    // 旧版兼容字段
+    uploadToken: '',
+    recordDetail: null
+};
+
+function normalizeRefText(text) {
+    return String(text || '')
+        .replace(/<[^>]*>/g, '')
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .toLowerCase();
+}
+
+function indexOralItems(questionList) {
+    if (!Array.isArray(questionList)) return;
+    for (const q of questionList) {
+        if (q?.children?.length) indexOralItems(q.children);
+        if (!q?.extension) continue;
+        let ext = q.extension;
+        if (typeof ext === 'string') {
+            try { ext = JSON.parse(ext); } catch { continue; }
+        }
+        if (Array.isArray(ext?.sentItems)) {
+            for (const item of ext.sentItems) {
+                if (item?.text && item?.audio) {
+                    runtimeCache.sentAudioByText.set(normalizeRefText(item.text), {
+                        audioFileId: item.audio,
+                        text: item.text
+                    });
+                }
+            }
+        }
+        if (Array.isArray(ext)) {
+            for (const item of ext) {
+                if (item?.word && item?.audio) {
+                    runtimeCache.sentAudioByText.set(normalizeRefText(item.word), {
+                        audioFileId: item.audio,
+                        text: item.word
+                    });
+                }
+            }
+        }
+    }
+}
+
+function handleNewApiResponse(url, responseText) {
+    if (!url || !responseText) return;
+    let json;
+    try {
+        json = JSON.parse(responseText);
+    } catch {
+        return;
+    }
+    if (!json || json.code !== 200) return;
+
+    // 课程详情
+    const detailMatch = url.match(/\/elt-user\/(?:student\/)?course\/(\d+)\/detail/);
+    if (detailMatch && json.data) {
+        runtimeCache.courseDetailMap.set(detailMatch[1], json.data);
+        return;
+    }
+
+    // 课程目录
+    const catMatch = url.match(/\/elt-user\/course\/(\d+)\/catalog\/list/);
+    if (catMatch && Array.isArray(json.data)) {
+        runtimeCache.catalogListMap.set(catMatch[1], json.data);
+        return;
+    }
+
+    // 章节内容列表
+    const contentMatch = url.match(/\/elt-user\/textbook\/course\/(\d+)\/content\/(\d+)\/list/);
+    if (contentMatch && Array.isArray(json.data)) {
+        runtimeCache.contentListMap.set(`${contentMatch[1]}:${contentMatch[2]}`, json.data);
+        return;
+    }
+
+    // 习题详情回显
+    const echoMatch = url.match(/\/elt-user\/question\/echo\/content\/(\d+)\/answer/);
+    if (echoMatch && json.data) {
+        runtimeCache.exerciseEchoMap.set(Number(echoMatch[1]), json.data);
+        indexOralItems(json.data.questionVOList);
+    }
+}
 
 export function initHook() {
-    // Hook 播放器
-    let ori_create_player = unsafeWindow['Aliplayer'];
-    Object.defineProperty(unsafeWindow, 'Aliplayer', {
-        set: (v) => {
-            ori_create_player = v;
-        },
-        get: () => {
-            return function(config) {
-                unsafeWindow['yunPlayer'] = ori_create_player(config);
-                console.log('[Yun]', 'getPlayer:', unsafeWindow['yunPlayer']);
-                return unsafeWindow['yunPlayer'];
-            };
-        }
-    });
+    if (pageWin.__YUN_HOOK_INITED__) return;
+    pageWin.__YUN_HOOK_INITED__ = true;
 
-    // Hook Chivox
-    let ori_chivox = {
-        get AiPanel() {
-            return this.$AiPanel;
-        },
-        get AiRecorder() {
-            return this.$AiRecorder;
-        },
-        set AiPanel(n) {
-            this.$AiPanel = class myAiPanel extends n {
-                constructor(config) {
-                    let ret = super(config);
-                    console.log('[Yun]', 'init AiPanel:', config, ret);
-                    return ret;
-                }
-            };
-        },
-        set AiRecorder(n) {
-            this.$AiRecorder = class myAiRecorder extends n {
-                constructor(config) {
-                    let ret = super(config);
-                    console.log('[Yun]', 'init AiRecorder:', config, ret);
-                    unsafeWindow['yunAiRecorder'] = ret;
-                    return ret;
-                }
-            };
-        }
-    };
-    Object.defineProperty(unsafeWindow, 'chivox', {
-        get: () => {
-            return ori_chivox;
-        }
-    });
+    // 1. Hook 旧版 Aliplayer（安全兼容）
+    try {
+        let oriCreatePlayer = pageWin['Aliplayer'];
+        Object.defineProperty(pageWin, 'Aliplayer', {
+            configurable: true,
+            set: (v) => { oriCreatePlayer = v; },
+            get: () => {
+                if (typeof oriCreatePlayer !== 'function') return oriCreatePlayer;
+                return function (config) {
+                    pageWin['yunPlayer'] = oriCreatePlayer(config);
+                    console.log('[Yun] getPlayer:', pageWin['yunPlayer']);
+                    return pageWin['yunPlayer'];
+                };
+            }
+        });
+    } catch (e) {
+        console.warn('[Yun] Aliplayer hook skipped:', e);
+    }
 
-    // Hook HTTP Request
-    let ori_xmlHttpReq = unsafeWindow['XMLHttpRequest'];
-    class myXMLHttpRequest extends ori_xmlHttpReq{
-        get addEventListener() {
-            return (type, listener, ...arg)=>{
-                if(type==='load' || type==='readystatechange') {
-                    let ori_listener = listener;
-                    listener = (event)=>{
-                        if(this.readyState !== ori_xmlHttpReq.DONE || this.status !== 200) {
-                            ori_listener.call(this, event);
+    // 2. Hook 旧版 Chivox（仅在旧页面存在 window.chivox 时生效）
+    try {
+        let oriChivox = {
+            get AiPanel() { return this.$AiPanel; },
+            get AiRecorder() { return this.$AiRecorder; },
+            set AiPanel(n) {
+                this.$AiPanel = class myAiPanel extends n {
+                    constructor(config) {
+                        const ret = super(config);
+                        console.log('[Yun] init AiPanel:', config, ret);
+                        return ret;
+                    }
+                };
+            },
+            set AiRecorder(n) {
+                this.$AiRecorder = class myAiRecorder extends n {
+                    constructor(config) {
+                        const ret = super(config);
+                        console.log('[Yun] init AiRecorder:', config, ret);
+                        pageWin['yunAiRecorder'] = ret;
+                        return ret;
+                    }
+                };
+            }
+        };
+        if (!pageWin.chivox) {
+            Object.defineProperty(pageWin, 'chivox', {
+                configurable: true,
+                get: () => oriChivox,
+                set: (v) => { oriChivox = v; }
+            });
+        }
+    } catch (e) {
+        console.warn('[Yun] Legacy chivox hook skipped:', e);
+    }
+
+    // 3. 被动 Hook XMLHttpRequest（绝不破坏原站点 axios/XHR 行为）
+    try {
+        const OriXHR = pageWin.XMLHttpRequest;
+        class YunXMLHttpRequest extends OriXHR {
+            open(method, url, async, username, password) {
+                this._yunMethod = method;
+                this._yunUrl = String(url || '');
+                const uriReg = /^(\/[a-zA-Z0-9].*$)/.exec(this._yunUrl);
+                const uriHostReg = /tsinghuaelt\.com(\/.*$)/.exec(this._yunUrl);
+                this._yunUri = uriReg ? uriReg[1] : (uriHostReg ? uriHostReg[1] : '');
+
+                this.addEventListener('load', () => {
+                    try {
+                        if (this.status !== 200) return;
+                        if (this.responseType && this.responseType !== 'text') return;
+                        const text = this.responseText;
+                        if (!text) return;
+
+                        // 新版接口被动捕获
+                        if (this._yunUrl.includes('zhjyapi.tsinghuaelt.com/elt-user/')) {
+                            handleNewApiResponse(this._yunUrl, text);
                             return;
                         }
-                        if(this.uri.startsWith('/tsenglish/resource/getUploadToken')) {
-                            let data = JSON.parse(this.responseText);
-                            uploadToken = data['object']['token'];
-                            console.success('uploadToken:', uploadToken);
+                        // 旧版接口兼容捕获
+                        if (this._yunUri.startsWith('/tsenglish/resource/getUploadToken')) {
+                            const data = JSON.parse(text);
+                            runtimeCache.uploadToken = data?.object?.token || '';
+                        } else if (this._yunUri.startsWith('/tsenglish/exercise/recordDetail')) {
+                            const data = JSON.parse(text);
+                            runtimeCache.recordDetail = data?.object?.exercise || null;
                         }
-                        if(this.uri.startsWith('/tsenglish/exercise/recordDetail')) {
-                            let data = JSON.parse(this.responseText);
-                            recordDetail = data?.object?.exercise;
-                            console.success('Record Detail:', recordDetail);
-                        }
-                        if(this.uri) console.log('[Yun]', 'HTTP 200:', this.uri);
-                        ori_listener.call(this, event);
-                    }
-                }
-                return super.addEventListener(type, listener, ...arg)
-            };
-        }
-
-        open(method, url, async, username, password) {
-            // console.log('hook-> ', url, async);
-            const uri_reg = /^(\/[a-zA-Z0-9].*$)/.exec(url);
-            const uri_host_reg = /tsinghuaelt.com(\/.*$)/.exec(url);
-            this.uri = uri_reg? uri_reg[1] : uri_host_reg? uri_host_reg[1]: '';
-            if(async===undefined) async = true;
-            return super.open(method, url, async, username, password);
-        };
-    
-        send(body) {
-            if(this.uri.startsWith('/tsenglish/exercise/submit')){
-                let data = JSON.parse(body);
-                console.success('Submit:', data);
-                return super.send(JSON.stringify(data));
-            }
-    
-            return super.send(body);
-        };
-    
-    }
-    
-    Object.defineProperty(unsafeWindow, 'XMLHttpRequest', {
-        set: (v) => { ori_xmlHttpReq = v; },
-        get: () => { return myXMLHttpRequest; }
-    });
-
-    // Hook Websocket
-    let ori_webSocket = unsafeWindow['WebSocket'];
-    class myWebSocket extends ori_webSocket{
-        set onmessage(n) {
-            super.onmessage = n;
-        }
-        get addEventListener() {
-            return (type, listener, ...arg)=>{
-                console.log('[Yun]', 'WebSocket addEventListener:', type, listener);
-                if(this.url.startsWith('wss://cloud.chivox.com/en.sent.score') && type==='message') {
-                    let ori_listener = listener;
-                    listener = (event)=>{
-                        let data = JSON.parse(event.data);
-                        console.log('[Yun]', 'WebSocket Recv:', this.url, data);
-                        // Object.defineProperty(event, 'data', {get(){return JSON.stringify(data);}})
-                        ori_listener(event);
-                    }
-                }
-                return super.addEventListener(type, listener, ...arg)
-            };
-        }
-        send(data) {
-            if(typeof data == 'object' && user_config.autorecord) { // 发送语音
-                if(!this.doing_topic) return;
-                $.ajax({
-                    url: `https://open.izhixue.cn/resource/web/url`,
-                    type: "get",
-                    async: false,
-                    data: {
-                        token: uploadToken,
-                        resourceId: this.doing_topic.audio
-                    },
-                    success: (response)=> {
-                        const onload = async (e)=> {
-                            if(!e.status && e.target) e=e.target;
-                            if (e.status == 200) {
-                                for (let i = 0; i < e.response.byteLength; i+=3840) {
-                                    super.send(e.response.slice(i, i+3840));
-                                    await sleep(40);
-                                }
-                                    
-                                super.send(new ArrayBuffer(0));
-                                console.success('发送标准答案成功！');
-                            } else {
-                                console.error('[Yun]', 'Wtf?', e);
-                            }
-                        };
-                        const error = (err)=> {
-                            console.error('[Yun]', 'get Audio Fail', err);
-                            super.send(new ArrayBuffer(0));
-                        };
-                        const fallback = (err)=> {
-                            console.error('尝试使用 GM_xmlhttpRequest 失败:', err);
-                            var xhr = new XMLHttpRequest();
-                            xhr.open('GET', response.data.PlayAuth, true);
-                            xhr.withCredentials = false;
-                            xhr.responseType = 'arraybuffer';
-                            xhr.onerror = error;
-                            xhr.onload = onload;
-                            xhr.send();
-                        }
-                        try {
-                            window.GM_xmlhttpRequest({
-                                method: 'GET',
-                                url: response.data.PlayAuth,
-                                onload: onload,
-                                onerror: fallback,
-                                onabort: fallback,
-                                responseType: 'arraybuffer'
-                            });
-                        } catch (err) {
-                            fallback(err);
-                        }
-                    },
-                    error: (err)=> {
-                        console.error('[Yun]', 'get Audio Info Fail', err);
+                    } catch {
+                        // 忽略解析异常，确保不影响业务请求
                     }
                 });
-                this.doing_topic = undefined;
-                return;
+
+                if (async === undefined) async = true;
+                return super.open(method, url, async, username, password);
             }
-            if(typeof data == 'string') {
-                let json = JSON.parse(data);
-                if('request' in json && json.request.refText) {
-                    if(user_config.autorecord) json.audio.audioType = 'mp3';
-                    if(!recordDetail.sentItems && recordDetail?.exerciseList[0]?.sentItems) {
-                        recordDetail.sentItems = [];
-                        for (const exercise of recordDetail.exerciseList) {
-                            exercise.sentItems.forEach((item)=>{
-                                recordDetail.sentItems.push(item);
-                            });
+
+            setRequestHeader(name, value) {
+                try {
+                    if (this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
+                        const lower = String(name || '').toLowerCase();
+                        if (lower.includes('token') || lower === 'x-client-trace-id' || lower === 'authorization') {
+                            runtimeCache.authHeaders[name] = value;
                         }
                     }
-                    for (const item of recordDetail.sentItems) {
-                        if(item.text.replace(/[ \\.!,'\\?]/g, '').toLowerCase() == json.request.refText.replace(/[ \\.!,'\\?]/g, '').toLowerCase()) {
-                            this.doing_topic = item;
-                            console.success('Doing Topic:', item);
-                            break;
-                        }
-                    }
-                    if(!this.doing_topic) console.error('[Yun]', 'Buggggg here~ Please open a issue on gayhub and paste:', json);
-                }
-                data = JSON.stringify(json);
+                } catch {}
+                return super.setRequestHeader(name, value);
             }
-            console.log('[Yun]', 'WebSocket Send:', this.url, data);
-            return super.send(data);
         }
+
+        Object.defineProperty(pageWin, 'XMLHttpRequest', {
+            configurable: true,
+            get: () => YunXMLHttpRequest,
+            set: () => {}
+        });
+    } catch (e) {
+        console.warn('[Yun] XHR hook failed:', e);
     }
 
-    Object.defineProperty(unsafeWindow, 'WebSocket', {
-        set: (v) => { ori_webSocket = v; },
-        get: () => { return myWebSocket; }
-    });
+    // 4. Hook WebSocket（保留旧版自动回传标准语音，并跳过本脚本自己的直接 WS）
+    try {
+        const OriWS = pageWin.WebSocket;
+        runtimeCache.originalWebSocket = OriWS;
+
+        class YunWebSocket extends OriWS {
+            constructor(url, protocols) {
+                if (protocols !== undefined) super(url, protocols);
+                else super(url);
+                this._yunBypass = runtimeCache.bypassWebSocket;
+                this._yunIsLegacyChivox = typeof url === 'string' &&
+                    url.startsWith('wss://cloud.chivox.com/en.sent.score') &&
+                    !url.includes('eng.snt.G4');
+            }
+
+            send(data) {
+                if (this._yunBypass || !this._yunIsLegacyChivox) {
+                    return super.send(data);
+                }
+                // 旧版清华社 Chivox 语音回放兼容
+                try {
+                    if (typeof data === 'object' && user_config.autorecord) {
+                        if (!this._doingTopic) return;
+                        const topic = this._doingTopic;
+                        this._doingTopic = undefined;
+                        fetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
+                            .then((r) => r.json())
+                            .then((response) => {
+                                const audioUrl = response?.data?.PlayAuth;
+                                if (!audioUrl) return;
+                                const onBuf = async (buf) => {
+                                    for (let i = 0; i < buf.byteLength; i += 3840) {
+                                        super.send(buf.slice(i, i + 3840));
+                                        await sleep(40);
+                                    }
+                                    super.send(new ArrayBuffer(0));
+                                };
+                                if (typeof GM_xmlhttpRequest === 'function') {
+                                    GM_xmlhttpRequest({
+                                        method: 'GET',
+                                        url: audioUrl,
+                                        responseType: 'arraybuffer',
+                                        onload: (e) => { if (e.status === 200) onBuf(e.response); },
+                                        onerror: () => super.send(new ArrayBuffer(0))
+                                    });
+                                } else {
+                                    fetch(audioUrl).then((r) => r.arrayBuffer()).then(onBuf).catch(() => super.send(new ArrayBuffer(0)));
+                                }
+                            })
+                            .catch(() => super.send(new ArrayBuffer(0)));
+                        return;
+                    }
+                    if (typeof data === 'string') {
+                        const json = JSON.parse(data);
+                        if (json && 'request' in json && json.request?.refText) {
+                            if (user_config.autorecord && json.audio) json.audio.audioType = 'mp3';
+                            const rd = runtimeCache.recordDetail;
+                            if (rd) {
+                                if (!rd.sentItems && rd.exerciseList?.[0]?.sentItems) {
+                                    rd.sentItems = rd.exerciseList.flatMap((ex) => ex.sentItems || []);
+                                }
+                                const target = normalizeRefText(json.request.refText);
+                                for (const item of rd.sentItems || []) {
+                                    if (normalizeRefText(item.text) === target) {
+                                        this._doingTopic = item;
+                                        break;
+                                    }
+                                }
+                            }
+                            data = JSON.stringify(json);
+                        }
+                    }
+                } catch {}
+                return super.send(data);
+            }
+        }
+
+        Object.defineProperty(pageWin, 'WebSocket', {
+            configurable: true,
+            get: () => YunWebSocket,
+            set: () => {}
+        });
+    } catch (e) {
+        console.warn('[Yun] WebSocket hook failed:', e);
+    }
 }

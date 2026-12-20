@@ -1,246 +1,644 @@
-import { sleep, extendConsole, click_btn } from './utils'
-import { initHook } from './hook'
+import { sleep, extendConsole, click_btn } from './utils';
+import { initHook, runtimeCache } from './hook';
+import { getCourseDetail, getTextbookDetail } from './elt_api';
+import { submitDelay, pageNextDelay, allauto, user_config, updateUserConfig } from './config';
+import * as DOM from './topic_dom';
+import {
+    isNewReaderPage,
+    parseReaderRoute,
+    getActiveCatalogId,
+    getPaginationInfo,
+    ensurePaginationMode,
+    goToNextPage,
+    doNewPage,
+    pokeActivity
+} from './new_solver';
+import yun_css from './assets/yun.css.txt';
 
-import { submitDelay, pageNextDelay, allauto, user_config } from './config'
-import * as DOM from './topic_dom'
-import element_ui_css from './assets/element-ui.css.txt'
-import yun_css from './assets/yun.css.txt'
+// 兼容 GM.* 与旧版 GM_* API
+function addStyleCompat(css) {
+    if (typeof GM !== 'undefined' && typeof GM.addStyle === 'function') {
+        GM.addStyle(css);
+    } else if (typeof GM_addStyle === 'function') {
+        GM_addStyle(css);
+    } else {
+        const style = document.createElement('style');
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
+    }
+}
 
-async function doTopic() {
-    let setTixing = async (t)=> {
+async function getValueCompat(key, defVal) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.getValue === 'function') {
+            return await GM.getValue(key, defVal);
+        }
+        if (typeof GM_getValue === 'function') {
+            return GM_getValue(key, defVal);
+        }
+    } catch {}
+    return defVal;
+}
+
+async function setValueCompat(key, val) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.setValue === 'function') {
+            return await GM.setValue(key, val);
+        }
+        if (typeof GM_setValue === 'function') {
+            return GM_setValue(key, val);
+        }
+    } catch {}
+}
+
+async function deleteValueCompat(key) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.deleteValue === 'function') {
+            return await GM.deleteValue(key);
+        }
+        if (typeof GM_deleteValue === 'function') {
+            return GM_deleteValue(key);
+        }
+    } catch {}
+}
+
+function setMainStatus(text) {
+    const el = document.getElementById('yun_status');
+    if (el) el.textContent = String(text || '');
+    console.log('[Yun]', text);
+}
+
+function setStepStatus(text) {
+    const el = document.getElementById('dom_status');
+    if (el) el.textContent = String(text || '');
+    if (text) console.log('[~]', text);
+}
+
+function setMetaText(text) {
+    const el = document.getElementById('yun_meta');
+    if (el) el.textContent = String(text || '');
+}
+
+// ===========================================
+// 旧版 Angular 课程页兼容执行器
+// ===========================================
+function isLegacyCoursePage() {
+    return !!document.querySelector('.wy-course-btn-right, .page-next, #J_prismPlayer');
+}
+
+async function doLegacyTopic() {
+    if (typeof window.$ !== 'function') {
+        setMainStatus('旧版页面缺少 jQuery，无法操作');
+        return false;
+    }
+    const $ = window.$;
+    const setTixing = async (t) => {
         console.log('[+] 题型:', t);
-        $('#yun_status').text('当前题型：'+t);
+        setMainStatus('当前题型：' + t);
     };
 
-    let redoTopic = false;
-    if (redoTopic == false && user_config.redo == true) {
-        redoTopic = true;
-        await DOM.setStatus(`重做：准备中`)
+    if (user_config.redo) {
+        await DOM.setStatus('重做：准备中');
         await sleep(submitDelay());
-        await DOM.setStatus(`重做：清除答案`)
+        await DOM.setStatus('重做：清除答案');
         await click_btn();
-        await DOM.setStatus(`重做：等待继续`)
+        await DOM.setStatus('重做：等待继续');
     }
 
-    if($('.wy-course-btn-right').text().indexOf('Submit')==-1 && $('#J_prismPlayer').length==0) {
-        // $('.page-next')[1].click();
-        // await sleep(pageNextDelay());
-        $('#yun_status').text('当前题目已完成');
+    if ($('.wy-course-btn-right').text().indexOf('Submit') === -1 && $('#J_prismPlayer').length === 0) {
+        setMainStatus('当前题目已完成');
         return false;
     }
 
-    if($('img[title="录音"]').length!=0 && user_config.autodo.includes('auto_luyin')) {
+    if ($('img[title="录音"]').length !== 0 && user_config.autodo.includes('auto_luyin')) {
         await setTixing('录音');
         await DOM.doReadRepeat();
-    } else if($('.lib-textarea-container, .img-blank-answer').length!=0 && user_config.autodo.includes('auto_lytk')) {
+    } else if ($('.lib-textarea-container, .img-blank-answer').length !== 0 && user_config.autodo.includes('auto_lytk')) {
         await setTixing('听力/图片填空');
         await DOM.doListenImgAnswer();
-    } else if($('.lib-fill-blank-do-input-left').length!=0 && user_config.autodo.includes('auto_tiankong')) {
+    } else if ($('.lib-fill-blank-do-input-left').length !== 0 && user_config.autodo.includes('auto_tiankong')) {
         await setTixing('填空');
         await DOM.doTianKone();
-    } else if($('.lib-single-item-img img[src="assets/exercise/no-choices.png"]').length!=0 && user_config.autodo.includes('auto_duoxuan')) {
+    } else if ($('.lib-single-item-img img[src="assets/exercise/no-choices.png"]').length !== 0 && user_config.autodo.includes('auto_duoxuan')) {
         await setTixing('多选');
         await DOM.doMutiChoose();
-    } else if($('.lib-single-item-img').length!=0 && user_config.autodo.includes('auto_danxuan')) {
+    } else if ($('.lib-single-item-img').length !== 0 && user_config.autodo.includes('auto_danxuan')) {
         await setTixing('单选');
         await DOM.doSingleChoose();
-    } else if($('.lib-role-select-item').length!=0 && user_config.autodo.includes('auto_roleplay')) {
+    } else if ($('.lib-role-select-item').length !== 0 && user_config.autodo.includes('auto_roleplay')) {
         await setTixing('角色扮演');
         await DOM.doRolePlay();
-    } else if($('.ant-select-dropdown-menu-item').length!=0 && user_config.autodo.includes('auto_dropchoose')) {
+    } else if ($('.ant-select-dropdown-menu-item').length !== 0 && user_config.autodo.includes('auto_dropchoose')) {
         await setTixing('下拉选择');
         await DOM.doDropChoose();
-    } else if($('.lib-drag-box').length!=0 && user_config.autodo.includes('auto_drag')) {
+    } else if ($('.lib-drag-box').length !== 0 && user_config.autodo.includes('auto_drag')) {
         await setTixing('托块');
         await DOM.doDrag();
-    } else if($('#J_prismPlayer').length!=0 && user_config.autodo.includes('auto_video')) {
+    } else if ($('#J_prismPlayer').length !== 0 && user_config.autodo.includes('auto_video')) {
         await setTixing('视频');
         await DOM.doVideo();
-        await sleep(user_config.delay); // 挂机，增加时长
+        await sleep(user_config.delay);
         return true;
-    } else if($(".lib-judge-radio").length!=0){
-        await setTixing("判断类题型");
+    } else if ($('.lib-judge-radio').length !== 0) {
+        await setTixing('判断类题型');
         await DOM.doTF();
     } else {
         await DOM.unSupposedOrSkip();
         return false;
     }
 
-    await sleep(user_config.delay); // 挂机，增加时长
-    await click_btn(); // Submit
+    await sleep(user_config.delay);
+    await click_btn();
     return true;
 }
 
+// ===========================================
+// 统一调度与循环控制
+// ===========================================
+let running = false;
+let busy = false;
+let panelMounted = false;
+
+function shouldStop() {
+    return !running;
+}
+
+function setButtonsState({ isRunning, isBusy }) {
+    const startBtn = document.getElementById('yun_start');
+    const doOneBtn = document.getElementById('yun_doone');
+    const saveBtn = document.getElementById('yun_save');
+    const resetBtn = document.getElementById('yun_reset');
+    if (startBtn) {
+        if (isRunning) {
+            startBtn.textContent = '停止';
+            startBtn.classList.remove('yun-btn-primary');
+            startBtn.classList.add('yun-btn-danger');
+            startBtn.disabled = false;
+        } else {
+            startBtn.textContent = '开始全自动';
+            startBtn.classList.remove('yun-btn-danger');
+            startBtn.classList.add('yun-btn-primary');
+            startBtn.disabled = !!isBusy;
+        }
+    }
+    if (doOneBtn) doOneBtn.disabled = !!isRunning || !!isBusy;
+    if (saveBtn) saveBtn.disabled = !!isRunning || !!isBusy;
+    if (resetBtn) resetBtn.disabled = !!isRunning || !!isBusy;
+}
+
+async function waitDelayWithCountdown(ms) {
+    const end = Date.now() + Math.max(0, Number(ms) || 0);
+    while (Date.now() < end) {
+        if (!running) return false;
+        pokeActivity();
+        const left = Math.ceil((end - Date.now()) / 1000);
+        setStepStatus(`挂机停留中，${left}s 后翻页...`);
+        await sleep(Math.min(1000, Math.max(100, end - Date.now())));
+    }
+    return running;
+}
+
+async function runSinglePage() {
+    if (busy) return;
+    busy = true;
+    running = true;
+    setButtonsState({ isRunning: false, isBusy: true });
+
+    try {
+        if (isNewReaderPage()) {
+            const res = await doNewPage({
+                onMainStatus: setMainStatus,
+                onStepStatus: setStepStatus,
+                shouldStop: () => false,
+                refreshUi: true
+            });
+            updateMetaDisplay(res?.courseDetail);
+            if (res.ok) {
+                if (res.doneCount > 0) {
+                    setMainStatus(`当前页已完成（完成 ${res.doneCount} 题）`);
+                } else if (res.alreadyDoneCount > 0) {
+                    setMainStatus('当前页题目均已完成');
+                }
+                setStepStatus('');
+            } else if (res.reason === 'skipped') {
+                setMainStatus('当前页题型未勾选，已跳过');
+            }
+        } else if (isLegacyCoursePage()) {
+            const ok = await doLegacyTopic();
+            if (ok) setMainStatus('Done!');
+        } else {
+            setMainStatus('请先进入“课程学习”页面后再点答题');
+            setStepStatus('在我的课程中点击“课程学习”→“继续学习”');
+        }
+    } catch (err) {
+        if (err?.message === 'STOPPED') {
+            setMainStatus('已停止');
+        } else {
+            console.error('[Yun] 单页答题出错:', err);
+            setMainStatus('执行出错（详见控制台）');
+            setStepStatus(err?.message || String(err));
+        }
+    } finally {
+        running = false;
+        busy = false;
+        setButtonsState({ isRunning: false, isBusy: false });
+    }
+}
+
+async function runAutoLoop() {
+    if (busy) return;
+    busy = true;
+    running = true;
+    setButtonsState({ isRunning: true, isBusy: true });
+
+    try {
+        if (isNewReaderPage()) {
+            await ensurePaginationMode();
+
+            while (running) {
+                const prevCatalogId = getActiveCatalogId();
+                updateMetaDisplay();
+
+                const res = await doNewPage({
+                    onMainStatus: setMainStatus,
+                    onStepStatus: setStepStatus,
+                    shouldStop,
+                    refreshUi: false
+                });
+                updateMetaDisplay(res?.courseDetail);
+
+                if (!running) {
+                    setMainStatus('已手动停止');
+                    setStepStatus('');
+                    break;
+                }
+                if (!res.ok && res.reason === 'course-ended') {
+                    break;
+                }
+                if (!res.ok && res.reason === 'skipped' && user_config.autostop) {
+                    setMainStatus('遇到未勾选题型，已按设置停止');
+                    break;
+                }
+
+                // 挂机延时（增加学习时长 + 防止 429 限频）
+                const delayMs = res.doneCount > 0 || res.skippedCount > 0
+                    ? Math.max(1500, Number(user_config.delay) || 5000)
+                    : Math.min(2500, Number(user_config.delay) || 2500);
+                const keepGoing = await waitDelayWithCountdown(delayMs);
+                if (!keepGoing) {
+                    setMainStatus('已手动停止');
+                    setStepStatus('');
+                    break;
+                }
+
+                setStepStatus('正在切换下一页...');
+                const nav = await goToNextPage(prevCatalogId, shouldStop);
+                if (!nav.ok) {
+                    if (nav.reason === 'last-page') {
+                        setMainStatus('已到达最后一页，全部完成！');
+                        setStepStatus('');
+                    } else if (nav.reason === 'locked') {
+                        setMainStatus('下一页尚未解锁，已暂停');
+                        setStepStatus('闯关模式下请检查当前页正确率是否达标');
+                    } else if (nav.reason === 'stopped') {
+                        setMainStatus('已手动停止');
+                        setStepStatus('');
+                    } else {
+                        setMainStatus('无法自动翻页，已停止');
+                        setStepStatus('请确认左侧处于“翻页”阅读模式');
+                    }
+                    break;
+                }
+            }
+        } else if (isLegacyCoursePage()) {
+            while (running) {
+                const ok = await doLegacyTopic();
+                if (!ok && user_config.autostop) {
+                    setMainStatus('不支持当前题型，已停止');
+                    break;
+                }
+                setStepStatus('');
+                await sleep(submitDelay());
+                const nextBtns = document.querySelectorAll('.page-next');
+                if (nextBtns[1]) nextBtns[1].click();
+                else break;
+                await sleep(pageNextDelay());
+            }
+        } else {
+            setMainStatus('请先进入“课程学习”页面');
+            setStepStatus('在我的课程中点击“课程学习”→“继续学习”');
+        }
+    } catch (err) {
+        if (err?.message === 'STOPPED') {
+            setMainStatus('已手动停止');
+            setStepStatus('');
+        } else {
+            console.error('[Yun] 自动循环出错:', err);
+            setMainStatus('运行异常，已停止');
+            setStepStatus(err?.message || String(err));
+        }
+    } finally {
+        running = false;
+        busy = false;
+        setButtonsState({ isRunning: false, isBusy: false });
+    }
+}
 
 // ===========================================
+// 悬浮窗渲染与 SPA 路由感知
+// ===========================================
+let metaFetchingKey = '';
 
-let running = false;
-
-async function initConf() {
-    user_config = await GM.getValue('config', user_config);
-
-    $.each(user_config.autodo, (index, id)=>{
-        $('#'+id).prop("checked",true);
-    });
-    $('#set_tryerr').prop("checked", user_config.autotryerr);
-    $('#set_manu').prop("checked", user_config.autostop);
-    $('#set_redo').prop("checked", user_config.redo);
-    $('#set_auto_record').prop("checked", user_config.autorecord);
-    $('#set_delay').val(user_config.delay);
-    $('#set_loop').val(user_config.loop);
-}
-
-async function doLoop() {
-    while (running) {
-        let status = await doTopic();
-        if(!status && user_config.autostop) {
-            $('#yun_status').text('不支持当前题型, 已停止');
-            break;
+function updateMetaDisplay(courseDetail) {
+    const badge = document.getElementById('yun_mode_badge');
+    const route = parseReaderRoute();
+    if (route) {
+        if (badge) badge.textContent = '新版';
+        const cacheKey = route.readerType === 'textbook' ? `tb:${route.bizId}` : String(route.bizId);
+        const detail = courseDetail || runtimeCache.courseDetailMap.get(cacheKey);
+        if (!detail && metaFetchingKey !== cacheKey) {
+            metaFetchingKey = cacheKey;
+            const loader = route.readerType === 'textbook'
+                ? getTextbookDetail(route.bizId)
+                : getCourseDetail(route.bizId);
+            loader.then((d) => {
+                if (d) updateMetaDisplay(d);
+            }).catch(() => {
+                if (metaFetchingKey === cacheKey) metaFetchingKey = '';
+            });
         }
-        console.log('[*]', '已完成，切换下一题。。。');
-        $('#dom_status').text('')
-        await sleep(submitDelay());
-        $('.page-next')[1].click();
-        await sleep(pageNextDelay());
+        const pageInfo = getPaginationInfo();
+        const parts = [];
+        if (detail?.learnMode === 2) parts.push('闯关模式');
+        else if (detail?.learnMode === 1) parts.push('自由模式');
+        if (detail?.errorNumShow) parts.push(`错${detail.errorNumShow}次显答`);
+        if (pageInfo.label) parts.push(`页 ${pageInfo.label}`);
+        setMetaText(parts.length ? parts.join(' · ') : '新版课程学习已就绪');
+    } else if (isLegacyCoursePage()) {
+        if (badge) badge.textContent = '旧版';
+        setMetaText('旧版兼容模式');
+    } else {
+        if (badge) badge.textContent = '待机';
+        setMetaText('进入“课程学习”页后即可答题');
     }
-    $('.yunPanel button').prop('disabled', false);
-    $('.yunPanel button').removeClass('is-disabled');
-    $('#yun_status').text('IDLE');
-    $('#dom_status').text('')
 }
 
-extendConsole(window.console, true);
-console.capsule('视听说', 'v4+');
+function updatePanelVisibility() {
+    const panel = document.getElementById('yun_panel_root');
+    if (!panel) return;
+    const onReader = isNewReaderPage() || isLegacyCoursePage();
+    const onCourseCenter = location.pathname.startsWith('/course_center/');
+    if (onReader) {
+        panel.style.display = 'block';
+        if (panel.dataset.autoCollapsed === '1') {
+            panel.classList.remove('yun-collapsed');
+            panel.dataset.autoCollapsed = '0';
+            const toggleBtn = document.getElementById('yun_toggle');
+            if (toggleBtn) toggleBtn.textContent = '—';
+        }
+        updateMetaDisplay();
+    } else if (onCourseCenter) {
+        // 在“我的课程 / 课程管理”页自动折叠成小胶囊，不挡界面
+        panel.style.display = 'block';
+        if (!panel.classList.contains('yun-collapsed') && panel.dataset.userToggled !== '1') {
+            panel.classList.add('yun-collapsed');
+            panel.dataset.autoCollapsed = '1';
+            const toggleBtn = document.getElementById('yun_toggle');
+            if (toggleBtn) toggleBtn.textContent = '+';
+        }
+        updateMetaDisplay();
+    } else {
+        panel.style.display = 'none';
+    }
+}
 
-initHook();
-window.addEventListener ("load", pageFullyLoaded);
+async function initConfToUi() {
+    const saved = await getValueCompat('config', null);
+    updateUserConfig(saved);
 
-function pageFullyLoaded () {
-    console.capsule('Yun', '注入窗口');
-    GM.addStyle(element_ui_css);
-    GM.addStyle(yun_css);
-    $(document.body).after(`
-    <div class="yunPanel">
-        <div class="close">x</div>
-        <h1 style="text-align: center;font-size: medium;" class="grabber">视听说 - 自动答题</h1>
-        <hr>
-        <h2 style="font-size: small;">自动完成题型：</h2>
-        <p>
-            <input type="checkbox" id="auto_tiankong">
-            <label for="auto_tiankong">填空</label>
-            <input type="checkbox" id="auto_luyin">
-            <label for="auto_luyin">录音</label>
-            <input type="checkbox" id="auto_lytk">
-            <label for="auto_lytk">录音填空</label>
-            <input type="checkbox" id="auto_roleplay">
-            <label for="auto_roleplay">角色扮演</label>
-            <input type="checkbox" id="auto_danxuan">
-            <label for="auto_danxuan">单项选择</label>
-            <input type="checkbox" id="auto_duoxuan">
-            <label for="auto_duoxuan">多项选择</label>
-            <input type="checkbox" id="auto_dropchoose">
-            <label for="auto_dropchoose">下拉选择</label>
-            <input type="checkbox" id="auto_drag">
-            <label for="auto_drag">托块</label>
-            <input type="checkbox" id="auto_video">
-            <label for="auto_video">视频</label>
-        </p>
-        <h2 style="font-size: small;">设置</h2>
-        <div>
-            <p>
-                <input type="checkbox" id="set_tryerr">
-                <label for="set_tryerr">自动试错</label>
-                <br>
-                <input type="checkbox" id="set_auto_record">
-                <label for="set_auto_record">自动回答语音</label>
-                <br>
-                <input type="checkbox" id="set_manu">
-                <label for="set_manu">不支持题型停止</label>
-                <br>
-                <input type="checkbox" id="set_redo">
-                <label for="set_redo">重做已完成题目</label>
-            </p>
-            <label class="el-input el-input--mini">每题耗时(ms) <input class="el-input__inner" style="width: 50px;padding: 3px;" type="text" id="set_delay"></label>
-            <br>
-            <label class="el-input el-input--mini">试错次数 <input class="el-input__inner" style="width: 50px;padding: 3px;" type="text" id="set_loop"></label>
-            <button class="el-button el-button--default el-button--mini" id="yun_save" style="float: left;margin-top:5px;width: 48%;margin-left: 0;">保存</button>
-            <button class="el-button el-button--default el-button--mini" id="yun_reset" style="float: right;margin-top:5px;width: 48%;margin-left: 0;">默认</button>
-            <div style="clear: both;"></div>
+    allauto.forEach((id) => {
+        const cb = document.getElementById(id);
+        if (cb) cb.checked = user_config.autodo.includes(id);
+    });
+    const setChecked = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = !!val;
+    };
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = String(val);
+    };
+
+    setChecked('set_tryerr', user_config.autotryerr);
+    setChecked('set_auto_record', user_config.autorecord);
+    setChecked('set_manu', user_config.autostop);
+    setChecked('set_redo', user_config.redo);
+    setVal('set_delay', user_config.delay);
+    setVal('set_loop', user_config.loop);
+}
+
+function syncUiToConfig() {
+    user_config.autodo = allauto.filter((id) => {
+        const cb = document.getElementById(id);
+        return cb ? cb.checked : true;
+    });
+    user_config.autotryerr = !!document.getElementById('set_tryerr')?.checked;
+    user_config.autorecord = !!document.getElementById('set_auto_record')?.checked;
+    user_config.autostop = !!document.getElementById('set_manu')?.checked;
+    user_config.redo = !!document.getElementById('set_redo')?.checked;
+    user_config.delay = Math.max(1000, Number(document.getElementById('set_delay')?.value) || 5000);
+    user_config.loop = Math.max(0, Number(document.getElementById('set_loop')?.value) || 0);
+    user_config._v5Migrated = true;
+}
+
+function mountPanel() {
+    if (panelMounted || document.getElementById('yun_panel_root')) return;
+    if (!document.body) return;
+    panelMounted = true;
+
+    console.capsule('视听说助手', 'v0.5.0 新版适配');
+    addStyleCompat(yun_css);
+
+    const panel = document.createElement('div');
+    panel.id = 'yun_panel_root';
+    panel.className = 'yunPanel';
+    panel.innerHTML = `
+        <div class="yun-header grabber">
+            <div style="display:flex;align-items:center;gap:6px;">
+                <span class="yun-title">视听说助手</span>
+                <span id="yun_mode_badge" class="yun-badge">检测中</span>
+            </div>
+            <div class="yun-header-actions">
+                <button type="button" id="yun_toggle" class="yun-icon-btn" title="折叠/展开">—</button>
+                <button type="button" id="yun_close" class="yun-icon-btn" title="隐藏窗口">×</button>
+            </div>
         </div>
-        <div class="el-divider el-divider--horizontal" style="margin: 10px 0;"></div>
-        <h2 id="yun_status" style="font-size: small;text-align: center;margin-bottom:8px;">IDLE</h2>
-        <h2 id="dom_status" style="font-size: small;text-align: center;margin-bottom:8px;"></h2>
-        <button class="el-button el-button--default el-button--mini" id="yun_doone" style="width: 100%;margin-bottom: 3px;margin-left: 0;">做一题</button>
-        <button class="el-button el-button--primary el-button--mini" id="yun_start" style="width: 100%;margin-left: 0;">开始</button>
-    </div>
-    `);
+        <div class="yun-body">
+            <div id="yun_meta" class="yun-meta">正在检测页面...</div>
+            <div class="yun-section-title">自动完成题型</div>
+            <div class="yun-grid">
+                <label class="yun-check"><input type="checkbox" id="auto_danxuan">单项选择</label>
+                <label class="yun-check"><input type="checkbox" id="auto_duoxuan">多项选择</label>
+                <label class="yun-check"><input type="checkbox" id="auto_panduan">判断题</label>
+                <label class="yun-check"><input type="checkbox" id="auto_tiankong">填空/选词</label>
+                <label class="yun-check"><input type="checkbox" id="auto_dropchoose">下拉选择</label>
+                <label class="yun-check"><input type="checkbox" id="auto_drag">拖拽匹配</label>
+                <label class="yun-check"><input type="checkbox" id="auto_gaicuo">改错题</label>
+                <label class="yun-check"><input type="checkbox" id="auto_lytk">图填/写作</label>
+                <label class="yun-check"><input type="checkbox" id="auto_luyin">跟读/口语</label>
+                <label class="yun-check"><input type="checkbox" id="auto_roleplay">角色扮演</label>
+                <label class="yun-check"><input type="checkbox" id="auto_video">音视频/文本</label>
+            </div>
+            <div class="yun-section-title">设置</div>
+            <div class="yun-settings-list">
+                <label class="yun-check"><input type="checkbox" id="set_tryerr">自动试错获取答案</label>
+                <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
+                <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
+                <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
+            </div>
+            <div class="yun-input-row">
+                <span>每页挂机(ms)</span>
+                <input class="yun-input" type="number" min="1000" step="500" id="set_delay">
+            </div>
+            <div class="yun-input-row">
+                <span>试错次数(0=自动)</span>
+                <input class="yun-input" type="number" min="0" max="6" step="1" id="set_loop">
+            </div>
+            <div class="yun-btn-row">
+                <button type="button" class="yun-btn" id="yun_save">保存</button>
+                <button type="button" class="yun-btn" id="yun_reset">重置</button>
+            </div>
+            <div class="yun-divider"></div>
+            <div class="yun-status-box">
+                <div id="yun_status">IDLE</div>
+                <div id="dom_status"></div>
+            </div>
+            <div class="yun-btn-row">
+                <button type="button" class="yun-btn" id="yun_doone">做当前页</button>
+                <button type="button" class="yun-btn yun-btn-primary" id="yun_start">开始全自动</button>
+            </div>
+        </div>
+    `;
 
-    // 窗口拖动
-    let draging = false, pos = {x: 0, y: 0}, last_pos = {x: 0, y: 0};
+    document.body.appendChild(panel);
 
-    $(document).mousemove((e)=>{
-        if(draging) {
-            pos.x += e.pageX - last_pos.x;
-            pos.y += e.pageY - last_pos.y;
-            $('.yunPanel').css('transform', `translateX(${pos.x}px) translateY(${pos.y}px)`);
-        }
-        last_pos.x = e.pageX;
-        last_pos.y = e.pageY;
+    // 拖拽移动
+    let dragging = false;
+    const pos = { x: 0, y: 0 };
+    const lastPos = { x: 0, y: 0 };
+    const grabber = panel.querySelector('.grabber');
+    grabber.addEventListener('mousedown', (e) => {
+        if (e.target.closest('button')) return;
+        dragging = true;
+        lastPos.x = e.clientX;
+        lastPos.y = e.clientY;
+    });
+    document.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        pos.x += e.clientX - lastPos.x;
+        pos.y += e.clientY - lastPos.y;
+        lastPos.x = e.clientX;
+        lastPos.y = e.clientY;
+        panel.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0)`;
+    });
+    document.addEventListener('mouseup', () => { dragging = false; });
+
+    // 折叠与隐藏
+    document.getElementById('yun_toggle').addEventListener('click', () => {
+        panel.dataset.userToggled = '1';
+        const collapsed = panel.classList.toggle('yun-collapsed');
+        document.getElementById('yun_toggle').textContent = collapsed ? '+' : '—';
+    });
+    document.getElementById('yun_close').addEventListener('click', () => {
+        panel.style.display = 'none';
     });
 
-    $('.grabber').mousedown((e)=>{ draging = true; });
-    $(document).mouseup(()=>{ draging = false; });
+    // 保存/重置
+    document.getElementById('yun_save').addEventListener('click', async () => {
+        syncUiToConfig();
+        await setValueCompat('config', user_config);
+        setMainStatus('配置已保存');
+    });
+    document.getElementById('yun_reset').addEventListener('click', async () => {
+        await deleteValueCompat('config');
+        window.location.reload();
+    });
 
-    // 按钮事件
-    $('#yun_start').click(()=>{
-        if($('#yun_start').text()=='开始') {
-            $('#yun_doone').prop('disabled', true);
-            $('#yun_doone').addClass('is-disabled');
-            running = true;
-            doLoop();
-            $('#yun_start').text('停止')
-        } else {
-            $('.yunPanel button').prop('disabled', true);
-            $('.yunPanel button').addClass('is-disabled');
+    // 单页 / 全自动
+    document.getElementById('yun_doone').addEventListener('click', () => {
+        syncUiToConfig();
+        runSinglePage();
+    });
+    document.getElementById('yun_start').addEventListener('click', () => {
+        if (running) {
             running = false;
-            $('#yun_start').text('开始')
+            setMainStatus('正在停止...');
+            setStepStatus('等待当前步骤安全结束');
+            const startBtn = document.getElementById('yun_start');
+            if (startBtn) startBtn.disabled = true;
+        } else {
+            syncUiToConfig();
+            runAutoLoop();
         }
     });
 
-    $('#yun_doone').click(()=>{
-        $('#yun_start').text('开始');
-        running = false;
-        $('.yunPanel button').prop('disabled', true);
-        $('.yunPanel button').addClass('is-disabled');
-        doTopic().then((result)=>{
-            $('.yunPanel button').prop('disabled', false);
-            $('.yunPanel button').removeClass('is-disabled');
-            if(result) {
-                $('#yun_status').text('Done!');
-            }
-        });
-        
-    });
-    $('.yunPanel .close').click(()=>{$('.yunPanel').hide()});
-    $('#yun_reset').click(()=>{ GM.deleteValue('config'); window.location.reload(); });
-    $('#yun_save').click(()=>{
-        user_config.autodo = []
-        $.each(allauto, (index, id)=>{
-            if($('#'+id).prop("checked")) {
-                user_config.autodo.push(id);
-            }
-        });
-        user_config.autotryerr = $('#set_tryerr').prop("checked");
-        user_config.autostop = $('#set_manu').prop("checked");
-        user_config.redo = $('#set_redo').prop("checked");
-        user_config.autorecord = $('#set_auto_record').prop("checked");
-        user_config.delay = $('#set_delay').val();
-        user_config.loop = $('#set_loop').val();
-
-        GM.setValue('config', user_config).then(()=>{
-            $('#yun_status').text('保存成功');
-        });
-    });
-    
-    initConf();
+    initConfToUi();
+    updatePanelVisibility();
 }
+
+function setupSpaWatcher() {
+    let lastHref = location.href;
+    const onRouteChange = () => {
+        if (location.href !== lastHref) {
+            lastHref = location.href;
+            // 若页面跳转离开阅读器则停止自动循环
+            if (running && !isNewReaderPage() && !isLegacyCoursePage()) {
+                running = false;
+            }
+        }
+        mountPanel();
+        updatePanelVisibility();
+    };
+
+    const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    try {
+        const origPush = pageWin.history.pushState;
+        const origReplace = pageWin.history.replaceState;
+        pageWin.history.pushState = function (...args) {
+            const ret = origPush.apply(this, args);
+            setTimeout(onRouteChange, 150);
+            return ret;
+        };
+        pageWin.history.replaceState = function (...args) {
+            const ret = origReplace.apply(this, args);
+            setTimeout(onRouteChange, 150);
+            return ret;
+        };
+    } catch {}
+
+    window.addEventListener('popstate', () => setTimeout(onRouteChange, 150));
+    setInterval(() => {
+        if (!panelMounted && document.body) mountPanel();
+        if (location.href !== lastHref) onRouteChange();
+        else if (panelMounted && isNewReaderPage()) updateMetaDisplay();
+    }, 1500);
+}
+
+// 启动入口
+extendConsole(window.console, true);
+console.capsule('视听说', 'v0.5.0');
+initHook();
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+        mountPanel();
+        setupSpaWatcher();
+    });
+} else {
+    mountPanel();
+    setupSpaWatcher();
+}
+window.addEventListener('load', () => {
+    mountPanel();
+    updatePanelVisibility();
+});

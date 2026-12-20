@@ -1,39 +1,239 @@
-.yunPanel .grabber {
+.yunPanel {
+    position: fixed;
+    top: 76px;
+    right: 24px;
+    width: 248px;
+    padding: 12px 14px;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid #d9d9e8;
+    border-radius: 10px;
+    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);
+    z-index: 99999;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 12px;
+    color: #222;
+    line-height: 1.45;
+    box-sizing: border-box;
+    backdrop-filter: blur(8px);
+}
+
+.yunPanel * {
+    box-sizing: border-box;
+}
+
+.yunPanel.yun-collapsed {
+    width: auto;
+    padding: 8px 12px;
+}
+
+.yunPanel.yun-collapsed .yun-body {
+    display: none;
+}
+
+.yunPanel .yun-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
     cursor: grab;
     user-select: none;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #ececf5;
 }
 
-.yunPanel input[type="checkbox"] {
-    margin-left: 10px;
+.yunPanel.yun-collapsed .yun-header {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
 }
 
-.yunPanel h3,.yunPanel input,.yunPanel label {
-    font-size: smaller
+.yunPanel .yun-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #5b21b6;
 }
 
-.yunPanel p {
-    margin: 10px 0
+.yunPanel .yun-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    background: #f3e8ff;
+    color: #6b21a8;
+    font-weight: 500;
 }
 
-.yunPanel {
-    padding: 10px 20px;
-    position: fixed;
-    top: 100px;
-    right: 150px;
-    width: 200px;
-    border: 1px solid #000;
-    background-color: rgba(255, 255, 255, 0.5);
-    z-index: 9999;
-    border-radius: 6px;
+.yunPanel .yun-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
-.yunPanel .close {
-    position: absolute;
+.yunPanel .yun-icon-btn {
     cursor: pointer;
-    top: 8px;
-    right: 10px
+    border: none;
+    background: transparent;
+    color: #666;
+    font-size: 14px;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 4px;
 }
 
-.yunPanel .close:hover {
-    color: #00000088
+.yunPanel .yun-icon-btn:hover {
+    background: #f0f0f7;
+    color: #111;
+}
+
+.yunPanel .yun-section-title {
+    margin: 6px 0 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #444;
+}
+
+.yunPanel .yun-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 6px;
+    margin-bottom: 6px;
+}
+
+.yunPanel .yun-check {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 12px;
+    color: #333;
+    margin: 0;
+}
+
+.yunPanel .yun-check input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+    accent-color: #771cb5;
+}
+
+.yunPanel .yun-settings-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 6px;
+}
+
+.yunPanel .yun-input-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 4px 0;
+    font-size: 12px;
+}
+
+.yunPanel .yun-input {
+    width: 74px;
+    height: 24px;
+    padding: 2px 6px;
+    border: 1px solid #d0d3e2;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #222;
+    background: #fff;
+}
+
+.yunPanel .yun-input:focus {
+    outline: none;
+    border-color: #771cb5;
+}
+
+.yunPanel .yun-btn-row {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.yunPanel .yun-btn {
+    flex: 1;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid #d0d3e2;
+    background: #fff;
+    color: #333;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0 8px;
+}
+
+.yunPanel .yun-btn:hover:not(:disabled) {
+    border-color: #771cb5;
+    color: #771cb5;
+}
+
+.yunPanel .yun-btn.yun-btn-primary {
+    background: #771cb5;
+    border-color: #771cb5;
+    color: #fff;
+}
+
+.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {
+    background: #611597;
+    border-color: #611597;
+    color: #fff;
+}
+
+.yunPanel .yun-btn.yun-btn-danger {
+    background: #e94845;
+    border-color: #e94845;
+    color: #fff;
+}
+
+.yunPanel .yun-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.yunPanel .yun-divider {
+    height: 1px;
+    background: #ececf5;
+    margin: 8px 0;
+}
+
+.yunPanel .yun-status-box {
+    background: #f7f7fc;
+    border: 1px solid #ececf5;
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    min-height: 44px;
+}
+
+.yunPanel #yun_status {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: #302f8d;
+    text-align: center;
+    word-break: break-all;
+}
+
+.yunPanel #dom_status {
+    margin: 2px 0 0;
+    font-size: 11px;
+    font-weight: 400;
+    color: #666;
+    text-align: center;
+    word-break: break-all;
+}
+
+.yunPanel .yun-meta {
+    font-size: 11px;
+    color: #666;
+    text-align: center;
+    margin-bottom: 6px;
 }
