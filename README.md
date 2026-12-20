@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.png" width="128" alt="TsingHuaELT Workflow">
+<img src="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png" width="128" alt="TsingHuaELT Workflow">
 
 # TsingHuaELT Workflow
 
@@ -8,14 +8,16 @@
 
 全 24 种题型 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
 
+<a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
 <a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.5.0-76bad9"></a>
 <img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
 <img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B-76bad9">
-<a href="LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
+<a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
 
-<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js">一键安装</a> ｜
-<a href="docs/guide.md">使用指南</a> ｜
-<a href="docs/technical.md">技术文档</a> ｜
+<a href="https://scriptcat.org/zh-CN/script-show-page/9769">脚本猫安装</a> ｜
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js">GitHub 直装</a> ｜
+<a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md">使用指南</a> ｜
+<a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/technical.md">技术文档</a> ｜
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/issues">问题提交</a>
 
 </div>
@@ -33,12 +35,13 @@
 
 ## 📦 安装与快速开始
 
-需配合 [Tampermonkey](https://www.tampermonkey.net/) 或 [ScriptCat](https://scriptcat.org/) 使用：
+需配合 [ScriptCat（脚本猫）](https://scriptcat.org/) 或 [Tampermonkey（篡改猴）](https://www.tampermonkey.net/) 使用：
 
 | 方式 | 操作 |
 |---|---|
-| **在线安装（推荐）** | 点击 [dist/main.user.js（GitHub Raw）](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) 直接安装 |
-| **本地导入** | 下载仓库后，在脚本管理器中导入 [`dist/main.user.js`](dist/main.user.js) |
+| **脚本猫安装（国内推荐）** | 前往 [ScriptCat 脚本页](https://scriptcat.org/zh-CN/script-show-page/9769) 一键安装并自动更新 |
+| **GitHub Raw 直装** | 点击 [dist/main.user.js](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) 由脚本管理器直接安装 |
+| **本地导入** | 下载仓库后，在脚本管理器中导入 [`dist/main.user.js`](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/dist/main.user.js) |
 
 安装完成后：
 
@@ -53,8 +56,8 @@
 
 | 文档 | 内容 |
 |---|---|
-| [使用指南与题型支持](docs/guide.md) | 面板配置项说明、全部 24 种支持题型一览与详细常见问题 |
-| [技术细节与开发文档](docs/technical.md) | 项目结构、新版适配与免麦评测原理、源码构建方式与更新记录 |
+| [使用指南与题型支持](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md) | 面板配置项说明、全部 24 种支持题型一览与详细常见问题 |
+| [技术细节与开发文档](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/technical.md) | 项目结构、新版适配与免麦评测原理、源码构建方式与更新记录 |
 
 ## ❓ 常见速查
 
@@ -62,7 +65,7 @@
 - **提示「触发限频(429)」怎么办？** 无需手动操作，脚本会自动倒计时等待并继续运行。
 - **填空结果前显示 `(1)`、`(11)`？** 这是网站自带的题号渲染样式，实际提交内容不含序号且满分判对。
 
-更多说明见 [使用指南与题型支持](docs/guide.md)。
+更多说明见 [使用指南与题型支持](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md)。
 
 ## 🙏 致谢
 
@@ -73,7 +76,7 @@
 
 ## 📄 License
 
-GPL-3.0，见 [LICENSE](LICENSE)。
+GPL-3.0，见 [LICENSE](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE)。
 
 <div align="center">
 
