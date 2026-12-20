@@ -1,157 +1,192 @@
-# 清华社英语在线 - 自动答题与学习助手（v0.5.0 新版适配）
+<div align="center">
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/Panda35064/TsingHuaELT-Workflow)
-[![Author](https://img.shields.io/badge/author-Panda君-orange.svg)](https://github.com/Panda35064)
-[![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](./LICENSE)
+# TsingHuaELT Workflow
 
-[一键安装脚本（GitHub Raw）](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) | [项目仓库](https://github.com/Panda35064/TsingHuaELT-Workflow) | [上游原仓库](https://github.com/lcandy2/TsingHuaELT-Workflow)
+**适配最新版清华社英语在线的全题型自动答题与学习助手**
 
-> 适用于最新版 **清华社英语在线**（`https://www.tsinghuaelt.com/course_center/my_course` → 新版课程学习阅读器 `/course_center/reader/...`），同时保留旧版视听说页面兼容能力。
+全 24 种题型 ｜ 免麦口语评测 ｜ 零外部 CDN 依赖 ｜ 开箱即用
+
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.5.0-76bad9"></a>
+<img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
+<img src="https://img.shields.io/badge/Webpack-5-8DD6F9?logo=webpack&logoColor=black">
+<img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B-76bad9">
+<a href="LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
+
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js">一键安装</a> ｜
+<a href="https://github.com/Panda35064/TsingHuaELT-Workflow/issues">问题提交</a> ｜
+<a href="https://github.com/lcandy2/TsingHuaELT-Workflow">上游仓库</a>
+
+</div>
+
+> [!NOTE]
+> 本仓库针对新版 **清华社英语在线**（`https://www.tsinghuaelt.com/course_center/my_course` → `/course_center/reader/...` Vue 3 架构）进行了全面重写，同时保留对旧版 Angular 视听说页面的兼容。
 >
-> 本仓库基于 [lcandy2/TsingHuaELT-Workflow](https://github.com/lcandy2/TsingHuaELT-Workflow) 深度重构与适配，解决原脚本在新版 Vue 3 课程学习页面完全失效、面板不显示及无法答题的问题。
+> 仅供学习与研究浏览器用户脚本开发技术使用，请合理设置每页挂机延时并遵守所在学校与平台规范。
 
----
+**TsingHuaELT Workflow** 直接对接新版课程学习阅读器的接口与语音评测链路：
 
-## 核心特性
+1. 通过被动拦截与 SPA 路由感知自动识别课程模式（自由 / 闯关）、显答阈值（`errorNumShow`）和当前章节；
+2. 针对全部 **24 种新版题型**与组合题，按接口数据结构自动试错获取标准答案，再以判分候选集二次提交至 100% 正确率；
+3. 内置驰声（Chivox）WebSocket 免麦语音评测引擎，无需麦克风即可完成跟读、单词、角色扮演与口语简答。
 
-- **全面适配新版 Vue 3 架构**：直接对接新版 `zhjyapi.tsinghuaelt.com/elt-user` 接口与 SPA 路由切换，自动识别课程模式（自由模式 / 闯关模式）与当前章节页码。
-- **零外部 CDN 依赖**：移除已失效的 `cdn.staticfile.org` jQuery `@require`，悬浮面板纯原生 JS/CSS 实现，开箱即用。
-- **全题型覆盖（24 种题型 + 组合题）**：支持客观题、主观题、复合题 / 阅读理解混合子题，以及音视频 / 文本 / 双语学习页进度上报。
-- **自适应试错拿满分**：默认试错次数 `0`（自动读取课程 `errorNumShow` 显答阈值），自动试错获取标准答案并解析后端判分字段（`val`）二次提交至 100% 正确率。
-- **免麦克风自动口语评测**：内置驰声（Chivox）WebSocket 直连引擎，无需外接麦克风或浏览器录音授权：
-  - **跟读 / 单词朗读 / 角色扮演**：自动拉取题目官方示范音频并解码为 16kHz WAV 送评（高分过关）。
-  - **口语简答**：优先使用题目附带音频；无附带音频时自动使用内置英语朗读音频送评。
-- **防风控与自动容错**：
-  - 内置平台 **3 秒防重复提交冷却**保护，避免频繁提交报错。
-  - 自动检测 **HTTP / 429 限频**，倒计时 65 秒后无缝恢复继续答题。
-  - 自动维持页面活跃状态并上报学习时长。
+## ✨ 主要功能
 
----
+1. 🧩 **全题型覆盖**：完整支持新版全部 24 种题型、混合子题（复合题 / 阅读理解）及音视频 / 文本 / 双语学习页上报。
+2. 🎯 **自适应试错满分**：默认 `loop = 0` 自动读取课程 `errorNumShow`，拿齐标准答案后自动提满分，支持 `val` 多候选答案解析。
+3. 🎙️ **免麦克风口语评测**：跟读、单词朗读、角色扮演自动拉取官方示范音频转 16kHz WAV 直连驰声评测；口语简答支持题目自带音频或内置英语音频送评。
+4. 🔄 **双模式运行**：支持「做当前页」（完成后自动刷新 UI 回显绿勾）与「开始全自动」（自动切翻页模式、逐页挂机推进、随时安全停止）。
+5. 🛡️ **防风控与自动容错**：内置平台 **3 秒防重复提交冷却**保护与 **HTTP / 429 限频 65 秒倒计时自动续跑**。
+6. 🪶 **零外部 CDN 依赖**：移除已失效的 `cdn.staticfile.org` jQuery 依赖，原生 JS/CSS 悬浮窗在课程列表页自动折叠、进入阅读器自动展开。
+7. ⏱️ **学时保活**：挂机等待期间持续维持页面活跃并上报学习记录与学习时长。
+8. ♻️ **旧版兼容**：仍保留旧版 Angular 视听说页面的兼容执行逻辑。
 
-## 安装与使用
+## 📦 安装方式
 
-### 1. 安装脚本管理器
-在浏览器中安装 [Tampermonkey（篡改猴）](https://www.tampermonkey.net/) 或 [ScriptCat（脚本猫）](https://scriptcat.org/)。
+需配合浏览器用户脚本管理器使用，推荐 [Tampermonkey](https://www.tampermonkey.net/) 或 [ScriptCat](https://scriptcat.org/)。
 
-### 2. 安装用户脚本
-- **方式 A（在线安装）**：点击 [dist/main.user.js（Raw 直链）](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) 直接安装。
-- **方式 B（本地导入）**：克隆或下载本仓库后，在脚本管理器中新建/导入本地的 [`dist/main.user.js`](./dist/main.user.js)。
+| 方式 | 说明 |
+|---|---|
+| **在线安装（推荐）** | 点击 [dist/main.user.js（GitHub Raw）](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) 由脚本管理器自动识别安装 |
+| **本地导入** | 克隆或下载仓库后，将 [`dist/main.user.js`](dist/main.user.js) 导入脚本管理器并保存启用 |
 
-### 3. 开始学习与答题
-1. 登录 `https://www.tsinghuaelt.com/course_center/my_course`，进入目标课程并点击 **课程学习** → **继续学习**。
-2. 在课程列表页，悬浮面板会自动折叠为右上角小胶囊以免遮挡页面；进入阅读器（`/course_center/reader/...`）后自动展开，并显示课程模式、显答阈值与页码（例如 `自由模式 · 错3次显答 · 页 3/210`）。
-3. 勾选需要自动处理的题型与设置：
-   - **做当前页**：完成当前章节的全部学习块与题目，完成后自动刷新视图显示绿色正确状态。
-   - **开始全自动 / 停止**：自动切换为“翻页”阅读模式，按设定挂机延时逐页完成并自动翻页；随时可点击 **停止** 安全中止。
+> [!TIP]
+> 如果直接打开 GitHub Raw 较慢，可先克隆仓库到本地导入 `dist/main.user.js`，或直接执行 `npm run build` 本地构建。
 
-### 面板设置说明
-| 选项 | 默认值 | 说明 |
-| --- | --- | --- |
-| 自动试错获取答案 | 开启 | 客观题按课程显答次数先试错拿标准答案再提交满分；主观题若平台返回参考答案则自动二次填入 |
-| 自动语音评测（免麦克风） | 开启 | 口语题自动走 Chivox 语音评测并上传评测音频与分数 |
-| 未勾选题型停止 | 关闭 | 开启后，全自动模式下遇到未勾选的题型将暂停等待人工处理 |
-| 重做已完成题目 | 关闭 | 开启后，对已提交且全对的题目也会重新作答 |
-| 每页挂机 (ms) | `5000` | 全自动模式下每页完成后的停留时长（增加有效学时并降低触发限频概率） |
-| 试错次数 (0=自动) | `0` | `0` 表示自动按课程 `errorNumShow` 试错；也可手动指定 `1~6` 次 |
+## 🚀 快速开始
 
----
+1. 登录 `https://www.tsinghuaelt.com/course_center/my_course`，进入目标课程点击 **课程学习 → 继续学习**。
+2. 在“我的课程”页面，悬浮窗默认折叠为右上角小胶囊以免遮挡；进入阅读器（`/course_center/reader/...`）后自动展开，并展示课程模式、显答次数与当前页码（如 `自由模式 · 错3次显答 · 页 3/210`）。
+3. 按需勾选要处理的题型后，点「**做当前页**」或「**开始全自动**」。
 
-## 支持题型一览
+其他行为：
 
-已完整适配新版平台全部 24 种题型与非习题学习块：
+- **自动切翻页模式**：点「开始全自动」时，如处于流式滚动阅读会自动切到「翻页」模式以便逐页推进。
+- **已完成题目自动跳过**：默认跳过已提交且客观题全对的题目；需要重刷时勾选「重做已完成题目」。
+- **支持自由拖动与折叠**：拖动标题栏可调整面板位置，点 `—` / `+` 折叠或展开。
 
-| 面板勾选项 | 对应新版题型 | 处理方式 |
-| --- | --- | --- |
-| 单项选择 | `choice_single` | 自动试错获取标准答案后提交满分 |
-| 多项选择 | `choice_multiple` | 自动试错获取标准答案后提交满分 |
-| 判断题 | `judge_basic`、`judge_advanced` | 客观题试错拿满分；主观判断自动提交 |
-| 填空/选词 | `fill_base`、`fill_dialog`、`fill_word_selection`、`fill_mchoosen` | 自动解析标准答案候选集 `val`（含选项映射），精准提交满分 |
-| 下拉选择 | `matching_imagedropdown`、`matching_paragraphdropdown` | 自动试错获取标准选项 ID 后提交满分 |
-| 拖拽匹配 | `matching_onetoonedrag`、`matching_onetomanydrag`、`matching_dragfillblank` | 无需模拟鼠标拖拽，直接按接口结构试错并提交满分 |
-| 改错题 | `correction_error` | 自动试错获取错误词与正确词映射后提交满分 |
-| 图填/写作 | `fill_image`、`essay_writing`、`essay_translate`、`essay_questions_answers` | 客观图填试错拿满分；主观题自动作答并优先套用参考答案 |
-| 跟读/口语 | `oral_follow_along`、`oral_vocabulary_learning`、`oral_simple_speak` | 免麦克风直连驰声语音评测并提交真实音频 URL 与高分成绩 |
+> [!WARNING]
+> Edge / Chrome 会在窗口最小化或标签页切到后台数分钟后休眠页面并冻结定时器。自动挂课时请**保持标签页活跃**，或在浏览器设置中将 `www.tsinghuaelt.com` 加入「永不休眠的站点」。
+
+## ⚙️ 面板配置
+
+配置自动保存在脚本管理器存储中（支持从旧版 v0.4.x 自动迁移），点击面板「保存」持久化、「重置」恢复默认。
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| 自动试错获取答案 | `开启` | 客观题先试错获取标准答案再提交满分；主观题若返回参考答案则自动二次填入 |
+| 自动语音评测（免麦克风） | `开启` | 口语题自动走 Chivox 引擎评测并提交真实音频 URL 与成绩 |
+| 未勾选题型停止 | `关闭` | 全自动模式下遇到未勾选的题型时暂停，等待人工处理 |
+| 重做已完成题目 | `关闭` | 对已完成题目强制重新提交（闯关模式下会自动先触发重闯） |
+| 每页挂机 (ms) | `5000` | 每页完成后的停留时长，用于积累学时并降低触发 429 限频概率 |
+| 试错次数 (0=自动) | `0` | `0` 表示自动按课程 `errorNumShow` 试错；也可手动指定 `1`–`6` 次 |
+
+## 📝 支持题型
+
+| 面板勾选项 | 对应新版题型 | 处理策略 |
+|---|---|---|
+| 单项选择 | `choice_single` | 自动试错获取标准答案并提交满分 |
+| 多项选择 | `choice_multiple` | 自动试错获取标准答案并提交满分 |
+| 判断题 | `judge_basic`、`judge_advanced` | 客观判断试错满分；主观判断自动作答 |
+| 填空/选词 | `fill_base`、`fill_dialog`、`fill_word_selection`、`fill_mchoosen` | 优先解析后端判分候选集 `val`（含选项 ID 映射）提交满分 |
+| 下拉选择 | `matching_imagedropdown`、`matching_paragraphdropdown` | 自动试错获取标准选项 ID 并提交满分 |
+| 拖拽匹配 | `matching_onetoonedrag`、`matching_onetomanydrag`、`matching_dragfillblank` | 无需模拟鼠标拖拽，按接口结构试错并提交满分 |
+| 改错题 | `correction_error` | 自动试错获取 `error / right` 映射后提交满分 |
+| 图填/写作 | `fill_image`、`essay_writing`、`essay_translate`、`essay_questions_answers` | 客观图填试错满分；主观题自动作答并优先套用参考答案 |
+| 跟读/口语 | `oral_follow_along`、`oral_vocabulary_learning`、`oral_simple_speak` | 免麦直连驰声语音评测，提交真实评测音频与高分 |
 | 角色扮演 | `oral_roleplay` | 自动选择台词最少的角色，逐句免麦评测并提交 |
-| 音视频/文本 | 文本、双语学习页、附件、音频、视频、音视频文章页 | 自动静音推进媒体进度并上报学习内容记录 |
-| 复合/阅读理解 | `combined_basic`、`combined_read_comprehension` | 自动展平全部子题，支持客观/主观/口语混合题型统一提交 |
+| 音视频/文本 | 文本、双语学习页、附件、音频、视频、音视频文章页 | 静音推进媒体进度并上报学习内容记录 |
+| 复合/阅读理解 | `combined_basic`、`combined_read_comprehension` | 自动展平所有子题，统一支持客观 / 主观 / 口语混合题型 |
 
----
+## 🧱 项目结构
 
-## 本地开发与构建
+```text
+src/
+  wk_v2.js                    入口文件、原生悬浮面板、SPA 路由监听与循环调度
+  new_solver.js               新版 24 种题型求解器、媒体记录与翻页控制
+  elt_api.js                  新版 API 客户端、防重复提交/429 重试、Chivox 语音引擎
+  hook.js                     被动 XHR / WebSocket 捕获与旧版兼容 Hook
+  config.js                   默认配置、延时策略与旧版配置自动迁移
+  utils.js                    HTML 清洗、随机词库与通用工具
+  topic_dom.js                旧版 Angular 页面 DOM 操作兼容模块
+  assets/
+    yun.css.txt               悬浮面板样式
+    oral_fallback_b64.txt     口语简答无自带音频时的内置英语语音
+dist/
+  main.user.js                构建输出的可安装用户脚本
+  main.meta.js                用户脚本元信息
+webpack.config.js             Webpack 5 + webpack-userscript 构建配置
+```
 
-```bash
-# 克隆仓库
+## 🔖 适配范围与机制说明
+
+当前版本基于新版 **清华社英语在线**（`zhjyapi.tsinghuaelt.com/elt-user` + Vue 3 阅读器）实测验证通过，涵盖自由模式与闯关模式：
+
+- **提交冷却与 429 限频**：平台接口存在约 3 秒的防重复提交锁（`请勿重复提交，请稍后重试`）以及高频提交的 1 分钟 `429` 限流。脚本默认提交间隔为 `3.3s–4.4s`，触发冷却自动等待 4 秒重试，触发 `429` 自动倒计时 65 秒恢复。
+- **关于填空结果前的 `(1)`、`(11)` 序号**：这是新版网页渲染“已作答结果”时自带的题号标签（用于对应下方 `Key` 栏），脚本实际提交的只是纯答案文本，不会附带序号。
+
+## ❓ 常见问题
+
+**口语题需要插麦克风或授予录音权限吗？**
+不需要。新版课程学习页已内置免麦克风 Chivox 直连评测引擎；仅在访问旧版视听说页面时才可能依赖本地音频设备。
+
+**提示「触发限频(429)」或「防重复提交冷却」怎么办？**
+无需手动刷新或停止，脚本会在状态栏倒计时并自动继续执行；日常全自动挂课建议保持「每页挂机」在 `5000ms` 以上。
+
+**浏览器切后台后脚本停在某一页不动了？**
+通常是浏览器省电/标签页休眠冻结了定时器。回到该标签页即可恢复，建议把 `www.tsinghuaelt.com` 加入浏览器「永不休眠的站点」。
+
+**面板在“我的课程”页面为什么缩成了一小条？**
+为了不遮挡选课列表，面板在非阅读器页面会自动折叠；点击「课程学习 → 继续学习」进入教材阅读器后会自动展开，也可以手动点 `+` 展开。
+
+## 🛠️ 从源码构建
+
+需要 **Node.js 18+**。由于 `webpack-userscript@2.x` 对 `webpack` 的 peerDependency 声明较旧，使用 `npm` 安装时请加上 `--legacy-peer-deps`：
+
+```powershell
 git clone https://github.com/Panda35064/TsingHuaELT-Workflow.git
 cd TsingHuaELT-Workflow
 
-# 安装依赖（webpack-userscript 2.x 与 webpack 5 需加 --legacy-peer-deps）
 npm install --legacy-peer-deps
-
-# 构建油猴脚本
 npm run build
 ```
 
-构建完成后会在 `dist/` 目录生成：
-- [`dist/main.user.js`](./dist/main.user.js)：完整可安装用户脚本
-- [`dist/main.meta.js`](./dist/main.meta.js)：脚本元信息
+构建产物输出至 `dist/main.user.js` 与 `dist/main.meta.js`。
 
-### 目录结构
-```text
-src/
-├── wk_v2.js                    # 入口文件、悬浮面板 UI、SPA 路由感知与自动循环调度
-├── new_solver.js               # 新版全部 24 种题型求解器、媒体处理与翻页控制
-├── elt_api.js                  # 新版 API 客户端、429/防重提交重试、免麦 Chivox 语音引擎
-├── hook.js                     # 被动 XHR/WebSocket 捕获与旧版兼容 Hook
-├── config.js                   # 默认配置、延时策略与旧版配置自动迁移
-├── utils.js                    # 文本清洗、随机词库与通用工具
-├── topic_dom.js                # 旧版 Angular 页面 DOM 操作兼容模块
-└── assets/
-    ├── yun.css.txt             # 新版悬浮窗样式
-    └── oral_fallback_b64.txt   # 口语简答无附带音频时的内置英语朗读音频
-```
-
----
-
-## 常见问题
-
-**1. 口语题提示失败或没有麦克风怎么办？**
-新版课程学习页已内置免麦克风 Chivox 直连评测引擎，**不需要**外接麦克风或授予浏览器录音权限。若访问的是极少数旧版课程页且遇到录音异常，请插入麦克风/耳机后重试。
-
-**2. 运行时出现“触发限频(429)”或“防重复提交冷却”？**
-这是清华社后端的正常保护机制（3 秒内防重复提交 + 每分钟高频限流）。脚本会自动倒计时等待并在冷却结束后继续运行，无需手动刷新；也可以适当调大面板中的 **每页挂机 (ms)**。
-
-**3. 浏览器最小化或切到后台后，脚本变慢甚至暂停？**
-Edge / Chrome 会在标签页处于后台或最小化数分钟后冻结定时器与网络回调。挂课时建议保持窗口不最小化，或在浏览器设置中将 `www.tsinghuaelt.com` 加入 **“永不休眠的站点”**。
-
-**4. 闯关模式（Breakthrough）支持吗？**
-支持。脚本会自动读取课程 `learnMode`；在闯关模式下，完成每页习题后会自动刷新闯关状态解锁下一关，若勾选重做也会先调用重闯接口。
-
-**5. 使用脚本有风险吗？**
-本项目仅供学习研究前端自动化与浏览器脚本开发技术使用，请合理设置每页挂机延时并遵守所在学校与平台规范，使用风险由使用者自行承担。
-
----
-
-## 更新记录
+## 📋 更新记录
 
 ### v0.5.0
 1. 全面适配最新版清华社英语在线（`/course_center/my_course` → `/course_center/reader/...` Vue 3 SPA）。
-2. 移除已失效的 `cdn.staticfile.org` jQuery 依赖，重写原生悬浮窗并支持 SPA 路由切换自动折叠/展开。
-3. 接入 `zhjyapi.tsinghuaelt.com/elt-user` 新版接口，完整覆盖全部 24 种题型、组合题及自由/闯关双模式。
-4. 新增免麦克风 Chivox WebSocket 语音评测引擎，自动完成跟读、单词、角色扮演与口语简答。
-5. 试错次数默认设为 `0` 自动读取课程 `errorNumShow`，内置 3 秒防重复提交冷却与 429 限频 65 秒倒计时自动重试。
-6. 保留旧版 Angular 视听说页面的兼容能力。
+2. 移除失效的 `cdn.staticfile.org` jQuery 依赖，重写原生悬浮窗并支持 SPA 路由切换自动折叠/展开。
+3. 接入 `zhjyapi.tsinghuaelt.com/elt-user` 接口，覆盖全部 24 种题型、混合组合题及自由 / 闯关双模式。
+4. 新增免麦克风 Chivox WebSocket 语音评测引擎，覆盖跟读、单词、角色扮演与口语简答。
+5. 默认 `loop = 0` 自动适配课程 `errorNumShow`，新增 3 秒防重复提交冷却与 `429` 限频 65 秒自动重试。
+6. 保留旧版 Angular 视听说页面兼容逻辑。
 
-### 历史版本（上游）
-- **v0.4.8**：增加“重做已完成题目”功能，优化进度提示
+<details>
+<summary>查看上游历史版本（v0.4.3 – v0.4.8）</summary>
+
+- **v0.4.8**：增加「重做已完成题目」功能，优化进度提示
 - **v0.4.7**：增加进度显示
 - **v0.4.6**：增加试错次数支持
 - **v0.4.5**：同步 Atarsei 修改版代码，修复用户界面不弹出
 - **v0.4.4**：解决语音获取跨域问题，提高托块题正确率，新增多选题支持
 - **v0.4.3**：语音分块发送修复失败问题，支持窗口拖动
 
----
+</details>
 
-## 鸣谢
+## 🙏 致谢
 
-感谢上游项目 [lcandy2/TsingHuaELT-Workflow](https://github.com/lcandy2/TsingHuaELT-Workflow) 及所有早期贡献者：
-[@lcandy2](https://github.com/lcandy2) · [@hyun](https://greasyfork.org/zh-CN/users/718868-hyun) · [@Atarsei](https://greasyfork.org/zh-CN/users/885971-atarsei) · [@paleblue111](https://greasyfork.org/zh-CN/users/916139-paleblue111) · [@amitopia](https://greasyfork.org/zh-CN/users/918781-amitopia) · [@mfac](https://greasyfork.org/zh-CN/users/966066-mfac)
+- **[lcandy2/TsingHuaELT-Workflow](https://github.com/lcandy2/TsingHuaELT-Workflow)** —— 本项目的上游仓库。本仓库在其基础上完成新版清华社英语在线（Vue 3 架构）的全面重构与适配。
+- 早期原脚本与历史贡献者：[@hyun](https://greasyfork.org/zh-CN/users/718868-hyun)、[@Atarsei](https://greasyfork.org/zh-CN/users/885971-atarsei)、[@paleblue111](https://greasyfork.org/zh-CN/users/916139-paleblue111)、[@amitopia](https://greasyfork.org/zh-CN/users/918781-amitopia)、[@mfac](https://greasyfork.org/zh-CN/users/966066-mfac)。
+
+> 本项目为**非官方**第三方脚本，与清华大学出版社及清华社英语在线官方无关。
+
+## 📄 License
+
+GPL-3.0，见 [LICENSE](LICENSE)。
+
+<div align="center">
+
+如果这个项目对你有帮助，欢迎点一个 Star ⭐
+
+</div>
