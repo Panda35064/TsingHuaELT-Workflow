@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo.png" width="128" alt="TsingHuaELT Workflow">
+
 # TsingHuaELT Workflow
 
 **适配最新版清华社英语在线的全题型自动答题与学习助手**

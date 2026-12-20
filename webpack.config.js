@@ -31,7 +31,10 @@ module.exports = {
             headers(data) {
                 return {
                     name: '清华社英语在线 - 自动答题 (新版适配)',
-                    namespace: 'lcandy2.tsinghuasts',
+                    namespace: 'https://github.com/Panda35064/TsingHuaELT-Workflow',
+                    supportURL: 'https://github.com/Panda35064/TsingHuaELT-Workflow/issues',
+                    updateURL: 'https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.meta.js',
+                    downloadURL: 'https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js',
                     match: ['*://www.tsinghuaelt.com/*'],
                     include: ['*://www.tsinghuaelt.com/*'],
                     'run-at': 'document-start',
@@ -47,7 +50,7 @@ module.exports = {
                     description: '适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测',
                     author: 'Panda君',
                     license: 'GPL3.0',
-                    icon: 'https://www.tsinghuaelt.com/favicon.ico',
+                    icon: 'https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png',
                     connect: [
                         'zhjyapi.tsinghuaelt.com',
                         'vodbj.wqketang.com',

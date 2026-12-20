@@ -3,6 +3,14 @@
   "version": "0.5.0",
   "private": "true",
   "author": "Panda君",
+  "homepage": "https://github.com/Panda35064/TsingHuaELT-Workflow",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Panda35064/TsingHuaELT-Workflow.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Panda35064/TsingHuaELT-Workflow/issues"
+  },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "watch": "webpack --watch",
