@@ -55,6 +55,7 @@ module.exports = {
                     description: '适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测',
                     author: 'Panda君',
                     license: 'GPL3.0',
+                    tag: ['清华社', '刷课工具', '自动答题', '学习辅助'],
                     icon: 'https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png',
                     connect: [
                         'zhjyapi.tsinghuaelt.com',

@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.5.4
+// @version     0.5.5
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -18,6 +18,10 @@
 // @grant       GM_xmlhttpRequest
 // @grant       unsafeWindow
 // @license     GPL3.0
+// @tag         清华社
+// @tag         刷课工具
+// @tag         自动答题
+// @tag         学习辅助
 // @icon        https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png
 // @connect     zhjyapi.tsinghuaelt.com
 // @connect     vodbj.wqketang.com
