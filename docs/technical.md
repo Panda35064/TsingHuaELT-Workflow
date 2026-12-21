@@ -60,6 +60,12 @@ npm run build
 
 ## 📋 更新记录
 
+### v0.5.6
+1. 优化免麦 Chivox 语音评测稳定性（针对多开浏览器并发与虚拟桌面挂机场景）：
+   - 音频格式与发送逻辑全面对齐官方 Chivox SDK：改为发送 16kHz 16-bit 单声道纯 PCM 帧、异步分批流式发送与背压控制，服务端评测超时对齐官方 `60s`。
+   - 新增最多 4 次自动重连与指数退避（失败时自动清空重签 `/chivox/sign`，并支持 `401` 令牌自动刷新），不再因单句瞬断（`1006`）或偶发超时导致全自动停止。
+   - 放宽多开口语逐句间隔至随机 `0.8–1.5s`，并在控制台输出完整 `[Chivox]` 阶段诊断日志（`stage / closeCode / closeReason / wasClean / pcmBytes / audioSec / connectMs / sendMs / totalMs / visibility`）以便精准定位问题。
+
 ### v0.5.5
 1. 新增脚本元数据 `@tag` 标签：`清华社`、`刷课工具`、`自动答题`、`学习辅助`。
 

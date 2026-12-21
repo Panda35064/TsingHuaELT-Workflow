@@ -7,9 +7,12 @@ export const API_BASE = 'https://zhjyapi.tsinghuaelt.com/elt-user';
 const CHIVOX_SERVER = 'wss://cloud.chivox.com';
 const CHIVOX_DEFAULT_APP_ID = '1559186300000010';
 const CHIVOX_SDK = { version: '0x07020000', source: '4', protocol: '1' };
+const CHIVOX_CONNECT_TIMEOUT_MS = 20000;
+const CHIVOX_EVAL_TIMEOUT_MS = 60000; // 对齐官方 Chivox SDK 默认 serverTimeout=60s
+const CHIVOX_MAX_ATTEMPTS = 4;
 
 let chivoxSignCache = null; // { app, expireAt }
-let cachedFallbackWav = null;
+let cachedFallbackPcm = null;
 
 // 智能防限频滑动窗口参数（动态读取当前速度档位：fast / balanced / steady）
 const SUBMIT_TS_STORAGE_KEY = '__yun_submit_timestamps__';
@@ -321,31 +324,38 @@ export async function getFileDetail(fileId, opts = {}) {
 // Chivox 语音评测免麦直连引擎
 // ===========================================
 
-async function getChivoxSign() {
-    if (chivoxSignCache && chivoxSignCache.expireAt > Date.now()) {
+async function getChivoxSign(forceRefresh = false) {
+    if (!forceRefresh && chivoxSignCache && chivoxSignCache.expireAt > Date.now()) {
         return chivoxSignCache.app;
     }
-    const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch(`${API_BASE}/chivox/sign`, {
-        method: 'POST',
-        headers,
-        body: '{}'
-    });
-    if (!res.ok) throw new Error(`Chivox sign HTTP ${res.status}`);
-    const data = await res.json();
-    const payload = data?.sig ? data : (data?.data || {});
-    if (!payload?.sig || payload.timestamp === undefined || payload.timestamp === null) {
-        throw new Error('Chivox sign 响应无效');
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch(`${API_BASE}/chivox/sign`, {
+            method: 'POST',
+            headers,
+            body: '{}'
+        });
+        if (res.status === 401 && attempt === 0) {
+            const refreshed = await refreshAuthToken();
+            if (refreshed) continue;
+        }
+        if (!res.ok) throw new Error(`Chivox sign HTTP ${res.status}`);
+        const data = await res.json();
+        const payload = data?.sig ? data : (data?.data || {});
+        if (!payload?.sig || payload.timestamp === undefined || payload.timestamp === null) {
+            throw new Error('Chivox sign 响应无效');
+        }
+        const app = {
+            applicationId: payload.applicationId || CHIVOX_DEFAULT_APP_ID,
+            sig: payload.sig,
+            alg: payload.alg || 'sha1',
+            timestamp: String(payload.timestamp),
+            userId: String(getCurrUserId())
+        };
+        chivoxSignCache = { app, expireAt: Date.now() + 2100000 };
+        return app;
     }
-    const app = {
-        applicationId: payload.applicationId || CHIVOX_DEFAULT_APP_ID,
-        sig: payload.sig,
-        alg: payload.alg || 'sha1',
-        timestamp: String(payload.timestamp),
-        userId: String(getCurrUserId())
-    };
-    chivoxSignCache = { app, expireAt: Date.now() + 2100000 };
-    return app;
+    throw new Error('Chivox sign 获取失败');
 }
 
 function fetchBinaryWithFallback(url) {
@@ -373,7 +383,8 @@ function fetchBinaryWithFallback(url) {
         });
 }
 
-async function decodeTo16kWav(arrayBuffer) {
+// 解码并重采样为 16kHz 16-bit 单声道纯 PCM（不含 44 字节 WAV 头，与官方 Chivox SDK 一致）
+async function decodeTo16kPcm(arrayBuffer) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) throw new Error('浏览器不支持 AudioContext');
     const ac = new AudioCtx();
@@ -389,43 +400,25 @@ async function decodeTo16kWav(arrayBuffer) {
         const rendered = await offline.startRendering();
         const samples = rendered.getChannelData(0);
 
-        const pcmLen = samples.length * 2;
-        const wavBuf = new ArrayBuffer(44 + pcmLen);
-        const view = new DataView(wavBuf);
-        const writeStr = (off, str) => {
-            for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
-        };
-        writeStr(0, 'RIFF');
-        view.setUint32(4, 36 + pcmLen, true);
-        writeStr(8, 'WAVE');
-        writeStr(12, 'fmt ');
-        view.setUint32(16, 16, true);
-        view.setUint16(20, 1, true);
-        view.setUint16(22, 1, true);
-        view.setUint32(24, targetRate, true);
-        view.setUint32(28, targetRate * 2, true);
-        view.setUint16(32, 2, true);
-        view.setUint16(34, 16, true);
-        writeStr(36, 'data');
-        view.setUint32(40, pcmLen, true);
-
+        const pcmBuf = new ArrayBuffer(samples.length * 2);
+        const view = new DataView(pcmBuf);
         for (let i = 0; i < samples.length; i++) {
             const s = Math.max(-1, Math.min(1, samples[i]));
-            view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+            view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
         }
-        return wavBuf;
+        return pcmBuf;
     } finally {
         try { await ac.close(); } catch {}
     }
 }
 
-async function getFallbackSpeechWav() {
-    if (cachedFallbackWav) return cachedFallbackWav;
+async function getFallbackSpeechPcm() {
+    if (cachedFallbackPcm) return cachedFallbackPcm;
     const raw = atob(oralFallbackB64.trim());
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    cachedFallbackWav = await decodeTo16kWav(bytes.buffer);
-    return cachedFallbackWav;
+    cachedFallbackPcm = await decodeTo16kPcm(bytes.buffer);
+    return cachedFallbackPcm;
 }
 
 function sliceUtf8(text, start, end) {
@@ -543,55 +536,159 @@ function genUuid() {
     });
 }
 
-function runChivoxWs(wsUrl, app, requestParams, wavBuf) {
+function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
     const RawWS = runtimeCache.originalWebSocket || window.WebSocket;
+    const { shouldStop = null, attempt = 1, coreType = '', resName = '', refText = '' } = meta;
+
     return new Promise((resolve, reject) => {
+        const startedAt = Date.now();
+        const tokenId = genUuid();
+        const chunkSize = 16384; // 每片 0.5 秒 16kHz 单声道 PCM，兼顾平滑发包与后台桌面节流
+        const totalChunks = Math.max(1, Math.ceil(pcmBuf.byteLength / chunkSize));
+        const diag = {
+            attempt,
+            coreType,
+            resName,
+            tokenId,
+            pcmBytes: pcmBuf.byteLength,
+            audioSec: Number((pcmBuf.byteLength / 32000).toFixed(2)),
+            totalChunks,
+            chunksSent: 0,
+            stage: 'connecting',
+            connectMs: 0,
+            sendMs: 0,
+            totalMs: 0,
+            wsErrorOccurred: false,
+            closeCode: null,
+            closeReason: '',
+            wasClean: null,
+            visibility: typeof document !== 'undefined' ? document.visibilityState : 'unknown',
+            refText: String(refText || '').slice(0, 50)
+        };
+
+        if (shouldStop && shouldStop()) {
+            reject(new Error('STOPPED'));
+            return;
+        }
+
         runtimeCache.bypassWebSocket = true;
         let ws;
         try {
             ws = new RawWS(wsUrl);
         } catch (err) {
             runtimeCache.bypassWebSocket = false;
+            diag.totalMs = Date.now() - startedAt;
+            console.warn('[Chivox] WebSocket 构造失败:', diag, err);
             reject(err);
             return;
         }
         runtimeCache.bypassWebSocket = false;
 
         let settled = false;
-        const done = (fn, val) => {
+        let connectTimer = null;
+        let sendGuardTimer = null;
+        let evalTimer = null;
+        let stopPollTimer = null;
+        let feedTimer = null;
+
+        const clearAllTimers = () => {
+            if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+            if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
+            if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
+            if (stopPollTimer) { clearInterval(stopPollTimer); stopPollTimer = null; }
+            if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
+        };
+
+        const done = (fn, val, isErr = false) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
+            clearAllTimers();
+            diag.totalMs = Date.now() - startedAt;
+            diag.visibility = typeof document !== 'undefined' ? document.visibilityState : 'unknown';
+            if (isErr && val?.message !== 'STOPPED') {
+                val.chivoxDiag = { ...diag };
+                console.warn(`[Chivox] 评测失败 (${val?.message || val}):`, diag);
+            }
             try { ws.close(); } catch {}
             fn(val);
         };
 
-        const timer = setTimeout(() => done(reject, new Error('Chivox WebSocket 评测超时')), 25000);
+        connectTimer = setTimeout(() => {
+            done(reject, new Error(`Chivox WebSocket 连接超时 (${Math.round(CHIVOX_CONNECT_TIMEOUT_MS / 1000)}s)`), true);
+        }, CHIVOX_CONNECT_TIMEOUT_MS);
+
+        stopPollTimer = setInterval(() => {
+            if (shouldStop && shouldStop()) {
+                done(reject, new Error('STOPPED'), false);
+            }
+        }, 500);
+
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
+            if (settled) return;
+            if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+            diag.connectMs = Date.now() - startedAt;
+            diag.stage = 'sending';
+            sendGuardTimer = setTimeout(() => {
+                done(reject, new Error('Chivox WebSocket 发送音频超时 (45s)'), true);
+            }, 45000);
+
             try {
                 ws.send(JSON.stringify({ cmd: 'connect', param: { app, sdk: CHIVOX_SDK } }));
                 ws.send(JSON.stringify({
                     cmd: 'start',
                     param: {
-                        tokenId: genUuid(),
+                        tokenId,
                         audio: { audioType: 'wav', channel: 1, sampleBytes: 2, sampleRate: 16000 },
                         request: requestParams,
                         app,
                         sdk: CHIVOX_SDK
                     }
                 }));
-                const chunkSize = 8192;
-                for (let off = 0; off < wavBuf.byteLength; off += chunkSize) {
-                    if (ws.readyState !== RawWS.OPEN) break;
-                    ws.send(wavBuf.slice(off, off + chunkSize));
-                }
-                if (ws.readyState === RawWS.OPEN) {
-                    ws.send(JSON.stringify({ cmd: 'stop' }));
-                }
+
+                // 异步分批流式发送 PCM（对齐官方 SDK _feedBuf，防止单 tick 爆灌触发 1006，同时限制让出次数防虚拟桌面节流）
+                let offset = 0;
+                const sendStartAt = Date.now();
+                const feedBatch = () => {
+                    if (settled) return;
+                    if (shouldStop && shouldStop()) {
+                        done(reject, new Error('STOPPED'), false);
+                        return;
+                    }
+                    if (ws.readyState !== RawWS.OPEN) return;
+
+                    let sentInBatch = 0;
+                    while (offset < pcmBuf.byteLength && sentInBatch < 4) {
+                        if (ws.bufferedAmount > 65536 && sentInBatch > 0) break;
+                        ws.send(pcmBuf.slice(offset, offset + chunkSize));
+                        offset += chunkSize;
+                        diag.chunksSent += 1;
+                        sentInBatch += 1;
+                    }
+
+                    if (offset < pcmBuf.byteLength) {
+                        feedTimer = setTimeout(feedBatch, 10);
+                    } else {
+                        feedTimer = setTimeout(() => {
+                            if (settled || ws.readyState !== RawWS.OPEN) return;
+                            try {
+                                ws.send(JSON.stringify({ cmd: 'stop' }));
+                                if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
+                                diag.sendMs = Date.now() - sendStartAt;
+                                diag.stage = 'waiting-result';
+                                evalTimer = setTimeout(() => {
+                                    done(reject, new Error(`Chivox WebSocket 评测超时 (${Math.round(CHIVOX_EVAL_TIMEOUT_MS / 1000)}s)`), true);
+                                }, CHIVOX_EVAL_TIMEOUT_MS);
+                            } catch (err) {
+                                done(reject, err, true);
+                            }
+                        }, 15);
+                    }
+                };
+                feedTimer = setTimeout(feedBatch, 10);
             } catch (err) {
-                done(reject, err);
+                done(reject, err, true);
             }
         };
 
@@ -601,23 +698,39 @@ function runChivoxWs(wsUrl, app, requestParams, wavBuf) {
                 const msg = JSON.parse(ev.data);
                 if (msg.eof === 0 && !msg.errId) return;
                 if (msg.errId && msg.errId !== 0) {
-                    done(reject, new Error(`Chivox errId=${msg.errId}: ${msg.error || ''}`));
+                    diag.errId = msg.errId;
+                    diag.errMsg = msg.error || '';
+                    done(reject, new Error(`Chivox errId=${msg.errId}: ${msg.error || ''}`), true);
                 } else {
-                    done(resolve, msg);
+                    diag.stage = 'done';
+                    done(resolve, msg, false);
                 }
             } catch (err) {
-                done(reject, err);
+                done(reject, err, true);
             }
         };
 
-        ws.onerror = () => done(reject, new Error('Chivox WebSocket 连接错误'));
+        // 对齐官方 SDK：仅记录发生过 error，让紧随其后的 onclose 上报真实 code / reason / wasClean
+        ws.onerror = () => {
+            diag.wsErrorOccurred = true;
+        };
+
         ws.onclose = (ev) => {
-            if (!settled) done(reject, new Error(`Chivox WebSocket 提前关闭 (${ev.code})`));
+            if (settled) return;
+            diag.closeCode = ev?.code ?? null;
+            diag.closeReason = ev?.reason || '';
+            diag.wasClean = typeof ev?.wasClean === 'boolean' ? ev.wasClean : null;
+            const reasonPart = diag.closeReason ? `, reason=${diag.closeReason}` : '';
+            done(
+                reject,
+                new Error(`Chivox WebSocket 提前关闭 (${diag.closeCode}, stage=${diag.stage}${reasonPart})`),
+                true
+            );
         };
     });
 }
 
-export async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent' }) {
+export async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent', shouldStop = null, onStatus = null }) {
     const cleanText = stripHtml(refText);
     const wordCount = cleanText ? cleanText.split(/\s+/).length : 0;
 
@@ -656,28 +769,74 @@ export async function evaluateSpeech({ audioFileId = '', refText = '', mode = 's
         requestParams = { coreType, res: resName, refText: cleanText, userId, attachAudioUrl: 1 };
     }
 
-    // 准备 16kHz 单声道 WAV 音频
-    let wavBuf;
+    // 准备 16kHz 16-bit 单声道纯 PCM 音频（仅下载解码一次，重试时复用）
+    let pcmBuf;
     if (audioFileId) {
         let audioUrl = audioFileId;
         if (!/^https?:\/\//i.test(audioFileId)) {
-            const detail = await getFileDetail(audioFileId);
+            const detail = await getFileDetail(audioFileId, { shouldStop, onStatus });
             audioUrl = detail?.url || '';
         }
         if (audioUrl) {
             const mp3Buf = await fetchBinaryWithFallback(audioUrl);
-            wavBuf = await decodeTo16kWav(mp3Buf);
+            pcmBuf = await decodeTo16kPcm(mp3Buf);
         }
     }
-    if (!wavBuf) {
-        wavBuf = await getFallbackSpeechWav();
+    if (!pcmBuf) {
+        pcmBuf = await getFallbackSpeechPcm();
     }
 
-    const app = await getChivoxSign();
-    const wsUrl = resName
-        ? `${CHIVOX_SERVER}/${encodeURIComponent(coreType)}/${encodeURIComponent(resName)}?e=0&t=0&appKey=${encodeURIComponent(app.applicationId)}`
-        : `${CHIVOX_SERVER}/${encodeURIComponent(coreType)}?e=0&t=0&appKey=${encodeURIComponent(app.applicationId)}`;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= CHIVOX_MAX_ATTEMPTS; attempt++) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        try {
+            // 首次用缓存签名，重试时强制重新向后端申请签名
+            const app = await getChivoxSign(attempt > 1);
+            const wsUrl = resName
+                ? `${CHIVOX_SERVER}/${encodeURIComponent(coreType)}/${encodeURIComponent(resName)}?e=0&t=0&appKey=${encodeURIComponent(app.applicationId)}`
+                : `${CHIVOX_SERVER}/${encodeURIComponent(coreType)}?e=0&t=0&appKey=${encodeURIComponent(app.applicationId)}`;
 
-    const raw = await runChivoxWs(wsUrl, app, requestParams, wavBuf);
-    return formatChivoxResult(raw, cleanText, coreType);
+            const raw = await runChivoxWs(wsUrl, app, requestParams, pcmBuf, {
+                shouldStop,
+                attempt,
+                coreType,
+                resName,
+                refText: cleanText
+            });
+            const formatted = formatChivoxResult(raw, cleanText, coreType);
+            if (attempt > 1) {
+                console.log(`[Chivox] 第 ${attempt} 次重试评测成功 (core=${coreType}, score=${formatted?.score ?? '-'})`);
+            }
+            return formatted;
+        } catch (err) {
+            if (err?.message === 'STOPPED') throw err;
+            lastErr = err;
+            chivoxSignCache = null; // 失败后清掉签名缓存，确保下次重签
+
+            if (attempt >= CHIVOX_MAX_ATTEMPTS) {
+                console.error(`[Chivox] 连续 ${CHIVOX_MAX_ATTEMPTS} 次评测失败，放弃:`, {
+                    message: err?.message || String(err),
+                    coreType,
+                    resName,
+                    pcmBytes: pcmBuf.byteLength,
+                    audioSec: Number((pcmBuf.byteLength / 32000).toFixed(2)),
+                    visibility: typeof document !== 'undefined' ? document.visibilityState : 'unknown',
+                    refText: cleanText.slice(0, 50),
+                    diag: err?.chivoxDiag || null
+                });
+                throw err;
+            }
+
+            const backoffMs = Math.min(2000 * attempt + Math.floor(Math.random() * 1500), 10000);
+            console.warn(
+                `[Chivox] 第 ${attempt}/${CHIVOX_MAX_ATTEMPTS} 次失败 (${err?.message || err})，${(backoffMs / 1000).toFixed(1)}s 后自动重连...`
+            );
+            const ok = await waitWithStop(backoffMs, shouldStop, (sec) => {
+                pokePageActivity();
+                if (onStatus) onStatus(`语音评测重试(${attempt + 1}/${CHIVOX_MAX_ATTEMPTS})，${sec}s 后重连...`);
+            });
+            if (!ok) throw new Error('STOPPED');
+        }
+    }
+    throw lastErr || new Error('Chivox 语音评测失败');
 }

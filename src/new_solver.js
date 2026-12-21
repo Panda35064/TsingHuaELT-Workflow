@@ -827,12 +827,23 @@ function buildCorrectAnswer(q, answerRaw) {
     }
 }
 
+// 口语逐句评测间隔（多开友好：随机 0.8s–1.5s，避免同 IP 高频并发打爆 Chivox 网关）
+async function waitOralGap(shouldStop) {
+    const gapMs = 800 + Math.floor(Math.random() * 700);
+    const end = Date.now() + gapMs;
+    while (Date.now() < end) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        await sleep(Math.min(250, Math.max(50, end - Date.now())));
+    }
+}
+
 // 免麦自动完成全部 4 种口语题
 async function buildOralAnswer(q, onStatus, shouldStop) {
     const ext = safeJsonParse(q.extension, q.extension);
 
     if (q.type === Q_TYPE.ListenAndRepeat) {
         const sentItems = ext?.sentItems || [];
+        console.log(`[Chivox] 开始跟读评测 (qId=${q.id}, 共 ${sentItems.length} 句, visibility=${document.visibilityState})`);
         const results = [];
         for (let i = 0; i < sentItems.length; i++) {
             if (shouldStop && shouldStop()) throw new Error('STOPPED');
@@ -841,16 +852,19 @@ async function buildOralAnswer(q, onStatus, shouldStop) {
             const res = await evaluateSpeech({
                 audioFileId: item.audio || '',
                 refText: item.text || '',
-                mode: 'sent'
+                mode: 'sent',
+                shouldStop,
+                onStatus
             });
             results.push({ idx: item.idx, answer: res });
-            await sleep(300);
+            if (i < sentItems.length - 1) await waitOralGap(shouldStop);
         }
         return JSON.stringify(results);
     }
 
     if (q.type === Q_TYPE.Words) {
         const words = Array.isArray(ext) ? ext : [];
+        console.log(`[Chivox] 开始单词评测 (qId=${q.id}, 共 ${words.length} 词, visibility=${document.visibilityState})`);
         const results = [];
         for (let i = 0; i < words.length; i++) {
             if (shouldStop && shouldStop()) throw new Error('STOPPED');
@@ -859,10 +873,12 @@ async function buildOralAnswer(q, onStatus, shouldStop) {
             const res = await evaluateSpeech({
                 audioFileId: item.audio || '',
                 refText: item.word || '',
-                mode: 'word'
+                mode: 'word',
+                shouldStop,
+                onStatus
             });
             results.push({ idx: item.idx, answer: res });
-            await sleep(300);
+            if (i < words.length - 1) await waitOralGap(shouldStop);
         }
         return JSON.stringify(results);
     }
@@ -883,6 +899,7 @@ async function buildOralAnswer(q, onStatus, shouldStop) {
             }
         }
         const myLines = sentItems.filter((s) => s.roleIdx === chosenRole.idx);
+        console.log(`[Chivox] 开始角色扮演评测 (qId=${q.id}, 共 ${myLines.length} 句, visibility=${document.visibilityState})`);
         const results = [];
         for (let i = 0; i < myLines.length; i++) {
             if (shouldStop && shouldStop()) throw new Error('STOPPED');
@@ -891,21 +908,26 @@ async function buildOralAnswer(q, onStatus, shouldStop) {
             const res = await evaluateSpeech({
                 audioFileId: item.audio || '',
                 refText: item.text || '',
-                mode: 'sent'
+                mode: 'sent',
+                shouldStop,
+                onStatus
             });
             results.push({ idx: item.idx, answer: res });
-            await sleep(300);
+            if (i < myLines.length - 1) await waitOralGap(shouldStop);
         }
         return JSON.stringify({ roleId: chosenRole.idx, answer: results });
     }
 
     if (q.type === Q_TYPE.OralBrief) {
+        console.log(`[Chivox] 开始口语简答评测 (qId=${q.id}, visibility=${document.visibilityState})`);
         if (onStatus) onStatus('口语简答语音评测中...');
         const audioAttach = (q.attachmentList || []).find((a) => (a.type || '').startsWith('audio'));
         const res = await evaluateSpeech({
             audioFileId: audioAttach?.fileId || '',
             refText: '',
-            mode: 'oral_answer'
+            mode: 'oral_answer',
+            shouldStop,
+            onStatus
         });
         return JSON.stringify(res);
     }
