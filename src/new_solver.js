@@ -1,5 +1,5 @@
 import { user_config } from './config';
-import { getRanWord, getRanPhrase, sleep, stripHtml, safeJsonParse } from './utils';
+import { RANDOM_VOCABULARY_SET, RANDOM_PHRASE_SET, getRanWord, getRanPhrase, sleep, stripHtml, safeJsonParse } from './utils';
 import {
     getCourseDetail,
     getTextbookDetail,
@@ -17,6 +17,7 @@ import {
     computeQuestionHash,
     loadBookBank,
     lookupQuestionAnswer,
+    importLocalBankJson,
     downloadJsonFile
 } from './question_bank';
 
@@ -601,8 +602,8 @@ function extractDragFillBlankGroupIds(html) {
     return ids;
 }
 
-function pickFillAnswer(ansItem, ext) {
-    if (!ansItem) return getRanWord();
+function pickFillAnswer(ansItem, ext, strict = false) {
+    if (!ansItem) return strict ? null : getRanWord();
     const optionMap = Array.isArray(ext?.option)
         ? new Map(ext.option.map((o) => [o.idx, stripHtml(o.text)]))
         : null;
@@ -618,7 +619,7 @@ function pickFillAnswer(ansItem, ext) {
     const raw = ansItem.standardAnswer || ansItem.answer || '';
     const clean = stripHtml(raw);
     if (!clean || /answers?\s+will\s+vary/i.test(clean)) {
-        return getRanWord();
+        return strict ? null : getRanWord();
     }
     const first = clean.split(/[;；/]/).map((s) => s.trim()).find(Boolean);
     return first || clean;
@@ -736,8 +737,8 @@ function buildTrialAnswer(q, attemptIdx = 0) {
     }
 }
 
-// 根据服务端返回的 answer 构造标准正确答案提交字符串
-function buildCorrectAnswer(q, answerRaw) {
+// 根据服务端返回的 answer 构造标准正确答案提交字符串（strict=true 时禁止随机词兜底，供导出/校验使用）
+function buildCorrectAnswer(q, answerRaw, { strict = false } = {}) {
     if (answerRaw === undefined || answerRaw === null || answerRaw === '') return null;
     const ext = safeJsonParse(q.extension, q.extension);
 
@@ -758,12 +759,13 @@ function buildCorrectAnswer(q, answerRaw) {
         case Q_TYPE.FillBlankClozeMN: {
             const arr = safeJsonParse(answerRaw, null);
             if (!Array.isArray(arr) || !arr.length) return null;
-            const out = arr
-                .filter((item) => item && item.idx)
-                .map((item) => ({
-                    idx: item.idx,
-                    answer: pickFillAnswer(item, ext)
-                }));
+            const out = [];
+            for (const item of arr) {
+                if (!item || !item.idx) continue;
+                const picked = pickFillAnswer(item, ext, strict);
+                if (strict && !picked) return null;
+                out.push({ idx: item.idx, answer: picked || '' });
+            }
             return out.length ? JSON.stringify(out) : null;
         }
 
@@ -832,6 +834,224 @@ function buildCorrectAnswer(q, answerRaw) {
         default:
             return null;
     }
+}
+
+function toStoredBankAnswer(val) {
+    if (typeof val === 'string' && (val.startsWith('[') || val.startsWith('{'))) {
+        const parsed = safeJsonParse(val, null);
+        if (parsed !== null) return parsed;
+    }
+    return val;
+}
+
+// 结合真实题目结构校验答案的完整性与反脏数据（杜绝错 idx、漏空、随机词污染）
+function validateAnswerAgainstQuestion(q, storedAnswer) {
+    if (!q || storedAnswer === undefined || storedAnswer === null || storedAnswer === '') {
+        return { ok: false, reason: '答案为空' };
+    }
+    const rawStr = typeof storedAnswer === 'string' ? storedAnswer : JSON.stringify(storedAnswer);
+    if (/answers?\s+will\s+vary/i.test(rawStr)) {
+        return { ok: false, reason: '包含开放题占位文案 (Answers will vary)' };
+    }
+    const ext = safeJsonParse(q.extension, q.extension);
+
+    switch (q.type) {
+        case Q_TYPE.SingleChoice: {
+            if (typeof storedAnswer !== 'string' || !storedAnswer.trim()) {
+                return { ok: false, reason: '单选答案格式无效' };
+            }
+            if (Array.isArray(ext) && ext.length && !ext.some((o) => String(o.idx) === storedAnswer)) {
+                return { ok: false, reason: `选项 idx (${storedAnswer}) 不在当前题选项中` };
+            }
+            return { ok: true };
+        }
+        case Q_TYPE.MultipleChoice: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '多选答案为空数组' };
+            if (Array.isArray(ext) && ext.length) {
+                const validIds = new Set(ext.map((o) => String(o.idx)));
+                if (!arr.every((id) => validIds.has(String(id)))) {
+                    return { ok: false, reason: '多选包含不在当前题中的选项 idx' };
+                }
+            }
+            return { ok: true };
+        }
+        case Q_TYPE.Judge:
+            return (storedAnswer === '0' || storedAnswer === '1')
+                ? { ok: true }
+                : { ok: false, reason: `基础判断值非法: ${storedAnswer}` };
+
+        case Q_TYPE.FillBlank:
+        case Q_TYPE.FillBlankDialogue:
+        case Q_TYPE.FillBlankImg:
+        case Q_TYPE.FillBlankCloze:
+        case Q_TYPE.FillBlankClozeMN: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '填空答案为空' };
+            let expectedIds = [];
+            if (q.type === Q_TYPE.FillBlankDialogue) {
+                for (const line of ext?.dialog || []) expectedIds.push(...extractFillBlankIds(line.text));
+            } else if (q.type === Q_TYPE.FillBlankImg) {
+                expectedIds = Array.isArray(ext) ? ext.map((x) => String(x.idx)).filter(Boolean) : [];
+            } else {
+                expectedIds = extractFillBlankIds(q.stem);
+            }
+            const ansMap = new Map();
+            const texts = [];
+            for (const item of arr) {
+                if (!item || !item.idx) return { ok: false, reason: '填空子项缺少 idx' };
+                const t = String(item.answer ?? '').trim();
+                if (!t) return { ok: false, reason: `空位 ${item.idx} 答案为空` };
+                ansMap.set(String(item.idx), t);
+                texts.push(t);
+            }
+            if (expectedIds.length > 0) {
+                for (const id of expectedIds) {
+                    if (!ansMap.has(String(id))) {
+                        return { ok: false, reason: `缺少空位 ${id}` };
+                    }
+                }
+            }
+            // 随机词污染检测（排除选词填空里本身选项词恰好与词表重合的情况）
+            const optWords = new Set(
+                Array.isArray(ext?.option) ? ext.option.map((o) => stripHtml(o.text).trim()).filter(Boolean) : []
+            );
+            const allRandom = texts.length > 0 && texts.every((t) => RANDOM_VOCABULARY_SET.has(t) && !optWords.has(t));
+            if (allRandom) {
+                return { ok: false, reason: `疑似开放题混入脚本随机词: [${texts.join(', ')}]` };
+            }
+            return { ok: true };
+        }
+
+        case Q_TYPE.JudgeHigh:
+        case Q_TYPE.DropDownImg:
+        case Q_TYPE.DropDownParagraph: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '下拉/高级判断答案为空' };
+            const validOpts = new Set((ext?.option || []).map((o) => String(o.idx)));
+            const ansMap = new Map(arr.map((x) => [String(x?.idx), String(x?.answer ?? '')]));
+            for (const t of ext?.topic || []) {
+                const v = ansMap.get(String(t.idx));
+                if (!v) return { ok: false, reason: `缺少子项 ${t.idx}` };
+                if (validOpts.size && !validOpts.has(v)) return { ok: false, reason: `选项 ${v} 不存在` };
+            }
+            return { ok: true };
+        }
+
+        case Q_TYPE.DragDropOne:
+        case Q_TYPE.DragDropMany: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '拖拽答案为空' };
+            const validDragged = new Set((ext?.dragged || []).map((o) => String(o.idx)));
+            const ansMap = new Map(arr.map((x) => [String(x?.idx), Array.isArray(x?.answer) ? x.answer : []]));
+            for (const d of ext?.drag || []) {
+                const vals = ansMap.get(String(d.idx));
+                if (!vals || !vals.length) return { ok: false, reason: `拖拽缺少目标 ${d.idx}` };
+                if (validDragged.size && !vals.every((v) => validDragged.has(String(v)))) {
+                    return { ok: false, reason: `拖拽选项 idx 不存在` };
+                }
+            }
+            return { ok: true };
+        }
+
+        case Q_TYPE.DragDropFillBlank: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '拖拽填空答案为空' };
+            const validDragged = new Set((ext?.dragged || []).map((o) => String(o.idx)));
+            const groupIds = [];
+            for (const d of ext?.drag || []) groupIds.push(...extractDragFillBlankGroupIds(d.text));
+            const ansMap = new Map(arr.map((x) => [String(x?.idx), String(x?.answer ?? '')]));
+            for (const gid of groupIds) {
+                const v = ansMap.get(String(gid));
+                if (!v) return { ok: false, reason: `拖拽填空缺少 ${gid}` };
+                if (validDragged.size && !validDragged.has(v)) return { ok: false, reason: `拖拽选项 ${v} 不存在` };
+            }
+            return { ok: true };
+        }
+
+        case Q_TYPE.CorrectWrong: {
+            const arr = Array.isArray(storedAnswer) ? storedAnswer : safeJsonParse(storedAnswer, null);
+            if (!Array.isArray(arr) || !arr.length) return { ok: false, reason: '改错答案为空' };
+            for (const item of arr) {
+                if (!item?.idx || !Array.isArray(item.val) || !item.val.length) {
+                    return { ok: false, reason: '改错子项格式无效' };
+                }
+            }
+            return { ok: true };
+        }
+
+        case Q_TYPE.Writing:
+        case Q_TYPE.Translate:
+        case Q_TYPE.QuestionsAndAnswers: {
+            const obj = typeof storedAnswer === 'object' ? storedAnswer : safeJsonParse(storedAnswer, null);
+            const text = String(obj?.answer || '').trim();
+            if (!text) return { ok: false, reason: '主观题参考答案为空' };
+            if (RANDOM_PHRASE_SET.has(text)) return { ok: false, reason: '疑似混入脚本随机短语' };
+            return { ok: true };
+        }
+
+        default:
+            return { ok: false, reason: `不支持的题型: ${q.type}` };
+    }
+}
+
+// 对比题库答案是否与服务端官方 answer（含分号多候选 val）或已判满分的 userAnswer 一致
+function matchesOfficialOrVerifiedAnswer(q, bankStoredAnswer, rec) {
+    if (!rec) return { matched: false, reason: '该账号尚未作答，无法只读核验' };
+    const bankStr = serializeAnswer(bankStoredAnswer);
+
+    // 1. 直接匹配该账号已被平台判 100% 满分的 userAnswer
+    const userAnsStr = rec.overWriteUserAnswer || rec.userAnswer || '';
+    if (rec.answerStatus === 1 && userAnsStr && bankStr === String(userAnsStr)) {
+        return { matched: true, via: 'verified-user-answer' };
+    }
+
+    // 2. 匹配平台返回的官方标准答案 rec.answer
+    if (rec.answer) {
+        const strictOfficial = buildCorrectAnswer(q, rec.answer, { strict: true });
+        if (strictOfficial && bankStr === strictOfficial) {
+            return { matched: true, via: 'official-answer' };
+        }
+        // 填空题支持比对 val 分号多候选集合（大小写/首尾空格宽容）
+        if (
+            q.type === Q_TYPE.FillBlank ||
+            q.type === Q_TYPE.FillBlankDialogue ||
+            q.type === Q_TYPE.FillBlankImg ||
+            q.type === Q_TYPE.FillBlankCloze ||
+            q.type === Q_TYPE.FillBlankClozeMN
+        ) {
+            const officialArr = safeJsonParse(rec.answer, null);
+            const bankArr = Array.isArray(bankStoredAnswer) ? bankStoredAnswer : safeJsonParse(bankStoredAnswer, null);
+            const ext = safeJsonParse(q.extension, q.extension);
+            const optionMap = Array.isArray(ext?.option)
+                ? new Map(ext.option.map((o) => [o.idx, stripHtml(o.text)]))
+                : null;
+            if (Array.isArray(officialArr) && Array.isArray(bankArr) && officialArr.length === bankArr.length) {
+                const bankMap = new Map(bankArr.map((x) => [String(x.idx), String(x.answer || '').trim().toLowerCase()]));
+                const allInCandidates = officialArr.every((item) => {
+                    const got = bankMap.get(String(item.idx));
+                    if (!got) return false;
+                    const cands = new Set();
+                    if (optionMap && item.answer && optionMap.has(item.answer)) {
+                        cands.add(optionMap.get(item.answer).trim().toLowerCase());
+                    }
+                    const valStr = stripHtml(item.val || '');
+                    if (valStr) valStr.split(/[;；]/).map((s) => s.trim().toLowerCase()).filter(Boolean).forEach((s) => cands.add(s));
+                    const stdStr = stripHtml(item.standardAnswer || item.answer || '');
+                    if (stdStr) stdStr.split(/[;；/]/).map((s) => s.trim().toLowerCase()).filter(Boolean).forEach((s) => cands.add(s));
+                    return cands.has(got);
+                });
+                if (allInCandidates) return { matched: true, via: 'official-val-candidates' };
+            }
+        }
+    }
+
+    return {
+        matched: false,
+        reason: rec.answerStatus === 1
+            ? '与当前账号满分答案字面不一致'
+            : (rec.answer ? '与服务端标准答案不一致' : '该题未判满分且未返回标准答案')
+    };
 }
 
 // 口语逐句评测间隔（多开友好：随机 0.8s–1.5s，避免同 IP 高频并发打爆 Chivox 网关）
@@ -1102,7 +1322,9 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             if (onStepStatus) onStepStatus('题库命中，1 次提交满分！');
             return { status: 'done', usedBank: true, rightCount: objectiveLeaves.length, totalObjective: objectiveLeaves.length };
         }
-        console.warn('[QuestionBank] 题库提交后存在未判对客观子题，自动回退试错补答...');
+        console.warn('[QuestionBank] 题库提交后存在未判对客观子题，自动回退试错补答...', objectiveLeaves
+            .filter((q) => answerRecordMap.get(Number(q.id))?.answerStatus !== 1)
+            .map((q) => ({ qid: q.id, type: q.type, bankAns: bankAnswerMap.get(Number(q.id))?.answer })));
         if (onStepStatus) onStepStatus('题库部分未判对，回退试错补答...');
     } else if (user_config.answerMode === 'bank' && nonOralLeaves.length > 0 && bankAnswerMap.size === 0) {
         if (onStepStatus) onStepStatus('题库未命中，自动回退试错...');
@@ -1226,6 +1448,30 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
 
     await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
     const rightCount = objectiveLeaves.filter((q) => answerRecordMap.get(Number(q.id))?.answerStatus === 1).length;
+
+    // 若题库曾命中但首次提交未判对，试错拿到真答案后在控制台输出纠偏条目，便于更新题库
+    if (bankAnswerMap.size > 0) {
+        const corrected = {};
+        for (const q of objectiveLeaves) {
+            const qid = Number(q.id);
+            const hit = bankAnswerMap.get(qid);
+            const rec = answerRecordMap.get(qid);
+            if (!hit || rec?.answerStatus !== 1) continue;
+            const finalAns = rec.overWriteUserAnswer || rec.userAnswer || buildCorrectAnswer(q, rec.answer, { strict: true });
+            if (finalAns && finalAns !== hit.answer) {
+                corrected[String(qid)] = {
+                    type: q.type,
+                    answer: toStoredBankAnswer(finalAns),
+                    hash: computeQuestionHash(q),
+                    verified: true
+                };
+            }
+        }
+        if (Object.keys(corrected).length > 0) {
+            console.warn('[QuestionBank] 检测到题库自动纠偏条目（可合并至题库仓库）:', corrected);
+        }
+    }
+
     if (onStepStatus) {
         onStepStatus(objectiveLeaves.length
             ? `提交完成（客观题正确 ${rightCount}/${objectiveLeaves.length}）`
@@ -1415,7 +1661,7 @@ export async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refres
     return { ok: true, catalogId, doneCount, alreadyDoneCount, skippedCount, courseDetail };
 }
 
-// 导出整本书已获得的正确答案（纯只读 GET 遍历，零 POST 零风控，不含课文原文与个人隐私）
+// 导出整本书已获得的正确答案（纯只读 GET 遍历 + 严格质检，零 POST 零风控，不含课文原文与隐私）
 export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop } = {}) {
     const route = parseReaderRoute();
     if (!route || route.readerType === 'textbook') {
@@ -1437,7 +1683,6 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
 
     const tree = await getCatalogList(bizId, apiOpts);
     const allPages = flattenCatalogPages(tree, courseDetail);
-    // 优先扫描带学习任务的章节页（跳过无任务的纯封面/静态页）
     const studyPages = allPages.filter((p) => (
         p.currentStudyItemNum === undefined || p.currentStudyItemNum === null || Number(p.currentStudyItemNum) > 0
     ));
@@ -1445,14 +1690,18 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
 
     const rawQuestions = {};
     let extractedCount = 0;
+    let verifiedCount = 0;
+    let subjectiveCount = 0;
     let unansweredCount = 0;
+    let rejectedCount = 0;
     let oralSkipped = 0;
+    const rejectedSamples = [];
 
     for (let i = 0; i < targetPages.length; i++) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
         const page = targetPages[i];
-        if (onMainStatus) onMainStatus(`导出题库 (${i + 1}/${targetPages.length} 页)`);
-        if (onStepStatus) onStepStatus(`已提取 ${extractedCount} 题 · ${page.title || '#' + page.id}`);
+        if (onMainStatus) onMainStatus(`导出并质检 (${i + 1}/${targetPages.length} 页)`);
+        if (onStepStatus) onStepStatus(`已提取 ${extractedCount} 题 · 拦截脏数据 ${rejectedCount} · ${page.title || '#' + page.id}`);
 
         let contents = [];
         try {
@@ -1482,29 +1731,55 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
                     continue;
                 }
                 const rec = ansMap.get(Number(q.id));
-                let correctStr = rec ? buildCorrectAnswer(q, rec.answer) : null;
-                // 若一次作答即 100% 判对但后端未回填 answer 字段，回退取已判对的 userAnswer
-                if (!correctStr && q.obSub !== 'sub' && rec?.answerStatus === 1) {
-                    const verifiedUserAns = rec.overWriteUserAnswer || rec.userAnswer || '';
-                    if (verifiedUserAns) correctStr = String(verifiedUserAns);
+                const isSub = q.obSub === 'sub';
+                const isServerVerified = !isSub && rec?.answerStatus === 1;
+                const verifiedUserAns = isServerVerified ? String(rec.overWriteUserAnswer || rec.userAnswer || '') : '';
+
+                // 严格模式解析官方标准答案（禁止 getRanWord 兜底，自动过滤 Answers will vary 开放题）
+                let strictOfficial = rec ? buildCorrectAnswer(q, rec.answer, { strict: true }) : null;
+                let chosenStr = strictOfficial;
+                let verified = false;
+
+                if (isServerVerified && verifiedUserAns) {
+                    const userParsed = toStoredBankAnswer(verifiedUserAns);
+                    const userValid = validateAnswerAgainstQuestion(q, userParsed);
+                    if (!chosenStr && userValid.ok) {
+                        chosenStr = verifiedUserAns;
+                        verified = true;
+                    } else if (chosenStr === verifiedUserAns) {
+                        verified = true;
+                    } else if (userValid.ok) {
+                        // 解析值与账号实际 100% 满分作答存在差异时，优先采用已被平台实证满分的答案
+                        chosenStr = verifiedUserAns;
+                        verified = true;
+                    }
                 }
-                if (!correctStr) {
+
+                if (!chosenStr) {
                     unansweredCount += 1;
                     continue;
                 }
 
-                let storedAnswer = correctStr;
-                if (typeof correctStr === 'string' && (correctStr.startsWith('[') || correctStr.startsWith('{'))) {
-                    const parsed = safeJsonParse(correctStr, null);
-                    if (parsed !== null) storedAnswer = parsed;
+                const storedAnswer = toStoredBankAnswer(chosenStr);
+                const check = validateAnswerAgainstQuestion(q, storedAnswer);
+                if (!check.ok) {
+                    rejectedCount += 1;
+                    rejectedSamples.push({ qid: q.id, type: q.type, reason: check.reason });
+                    continue;
                 }
 
                 const qidKey = String(q.id);
-                if (!rawQuestions[qidKey]) extractedCount += 1;
+                if (!rawQuestions[qidKey]) {
+                    extractedCount += 1;
+                    if (verified) verifiedCount += 1;
+                    if (isSub) subjectiveCount += 1;
+                }
                 rawQuestions[qidKey] = {
                     type: q.type,
                     answer: storedAnswer,
-                    hash: computeQuestionHash(q)
+                    hash: computeQuestionHash(q),
+                    ...(verified ? { verified: true } : {}),
+                    ...(isSub ? { sub: true } : {})
                 };
             }
         }
@@ -1513,9 +1788,9 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
     }
 
     if (extractedCount === 0) {
-        if (onMainStatus) onMainStatus('未提取到任何标准答案');
+        if (onMainStatus) onMainStatus('未提取到任何有效标准答案');
         if (onStepStatus) onStepStatus('请先刷完部分章节获取标准答案后再导出');
-        return { ok: false, reason: 'empty', bookId, bookTitle, extractedCount: 0, unansweredCount, oralSkipped };
+        return { ok: false, reason: 'empty', bookId, bookTitle, extractedCount: 0, unansweredCount, rejectedCount, oralSkipped };
     }
 
     const sortedQuestions = Object.fromEntries(
@@ -1534,9 +1809,19 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
 
     const filename = `${bookId}.json`;
     downloadJsonFile(filename, exportObj);
-    console.log(`[QuestionBank] 导出完成: ${filename} (${exportObj.questionCount} 题, 未作答跳过 ${unansweredCount}, 口语跳过 ${oralSkipped})`);
-    if (onMainStatus) onMainStatus(`已导出 ${exportObj.questionCount} 题 (${filename})`);
-    if (onStepStatus) onStepStatus(`跳过无答案 ${unansweredCount} 题 · 口语 ${oralSkipped} 题`);
+    console.log(`[QuestionBank 导出质检报告] ${filename}`, {
+        bookId,
+        bookTitle,
+        questionCount: exportObj.questionCount,
+        verifiedCount,
+        subjectiveCount,
+        unansweredOrOpenSkipped: unansweredCount,
+        rejectedDirtyCount: rejectedCount,
+        oralSkipped,
+        rejectedSamples
+    });
+    if (onMainStatus) onMainStatus(`已导出 ${exportObj.questionCount} 题（实证 ${verifiedCount}）`);
+    if (onStepStatus) onStepStatus(`跳过开放/无答 ${unansweredCount} · 拦截脏数据 ${rejectedCount}`);
 
     return {
         ok: true,
@@ -1544,7 +1829,349 @@ export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, sho
         bookId,
         bookTitle,
         questionCount: exportObj.questionCount,
+        verifiedCount,
+        subjectiveCount,
         unansweredCount,
+        rejectedCount,
         oralSkipped
+    };
+}
+
+// 本地两阶段校验题库：
+// 阶段 1：纯只读 GET 交叉核验（结构/idx/防随机词 + 对照当前账号满分记录与官方答案候选集）
+// 阶段 2：若存在疑点题，由用户显式确认是否仅对疑点题提交接口实测验证，并支持自动纠偏导出洁净版 JSON
+export async function verifyCourseQuestionBank({
+    onMainStatus,
+    onStepStatus,
+    shouldStop,
+    confirmLiveProbe,
+    confirmDownloadClean
+} = {}) {
+    const route = parseReaderRoute();
+    if (!route || route.readerType === 'textbook') {
+        if (onMainStatus) onMainStatus('请先进入课程学习页面再校验题库');
+        return { ok: false, reason: 'not-course' };
+    }
+
+    const { bizId, contentType } = route;
+    const apiOpts = { shouldStop, onStatus: onStepStatus };
+    if (onMainStatus) onMainStatus('正在加载当前教程题库...');
+    if (onStepStatus) onStepStatus('读取课程详情与题库缓存...');
+
+    const courseDetail = await getCourseDetail(bizId, apiOpts);
+    const { bookId, bookTitle, questionBankId } = getBookMeta(courseDetail, route);
+    if (!bookId) {
+        if (onMainStatus) onMainStatus('未识别到教程 ID');
+        return { ok: false, reason: 'no-book-id' };
+    }
+
+    const bank = await loadBookBank(bookId);
+    if (!bank || bank.count === 0) {
+        if (onMainStatus) onMainStatus('当前教程暂无题库可校验');
+        if (onStepStatus) onStepStatus('请先「导入JSON」或「刷新云端」后再校验');
+        return { ok: false, reason: 'no-bank', bookId };
+    }
+
+    const tree = await getCatalogList(bizId, apiOpts);
+    const allPages = flattenCatalogPages(tree, courseDetail);
+    const studyPages = allPages.filter((p) => (
+        p.currentStudyItemNum === undefined || p.currentStudyItemNum === null || Number(p.currentStudyItemNum) > 0
+    ));
+    const targetPages = studyPages.length ? studyPages : allPages;
+
+    const verifiedIds = new Set();
+    const invalidList = [];   // { qid, type, reason, catalogId, contentId }
+    const suspectList = [];   // { qid, type, reason, catalogId, contentId, q, entry }
+    const seenBankIds = new Set();
+    const correctedMap = new Map(); // qidStr -> new clean entry
+    let missingInBankCount = 0;
+
+    // =========================================
+    // 阶段 1：纯只读 GET 交叉核验（零 POST 零风控）
+    // =========================================
+    for (let i = 0; i < targetPages.length; i++) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        const page = targetPages[i];
+        if (onMainStatus) onMainStatus(`只读校验题库 (${i + 1}/${targetPages.length} 页)`);
+        if (onStepStatus) {
+            onStepStatus(`通过 ${verifiedIds.size} · 疑点 ${suspectList.length} · 异常 ${invalidList.length}`);
+        }
+
+        let contents = [];
+        try {
+            contents = await getChapterContent(bizId, page.id, contentType, apiOpts);
+        } catch (e) {
+            if (e?.message === 'STOPPED') throw e;
+            continue;
+        }
+
+        const exercises = contents.filter((c) => c.type === CONTENT_TYPE_ENUM.Exercise);
+        for (const ex of exercises) {
+            if (shouldStop && shouldStop()) throw new Error('STOPPED');
+            let echo;
+            try {
+                echo = await getExerciseEcho(Number(ex.id), bizId, contentType, apiOpts);
+            } catch (e) {
+                if (e?.message === 'STOPPED') throw e;
+                continue;
+            }
+            const leaves = flattenLeafQuestions(echo?.questionVOList || []);
+            const ansMap = new Map((echo?.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
+
+            for (const q of leaves) {
+                if (ORAL_TYPES.has(q.type)) continue;
+                const qidKey = String(q.id);
+                const entry = bank.byId.get(qidKey);
+                if (!entry) {
+                    missingInBankCount += 1;
+                    continue;
+                }
+                if (seenBankIds.has(qidKey)) continue;
+                seenBankIds.add(qidKey);
+
+                const structCheck = validateAnswerAgainstQuestion(q, entry.answer);
+                if (!structCheck.ok) {
+                    invalidList.push({
+                        qid: q.id,
+                        type: q.type,
+                        reason: structCheck.reason,
+                        catalogId: page.id,
+                        contentId: Number(ex.id)
+                    });
+                    continue;
+                }
+
+                const rec = ansMap.get(Number(q.id));
+                const match = matchesOfficialOrVerifiedAnswer(q, entry.answer, rec);
+                if (match.matched) {
+                    verifiedIds.add(qidKey);
+                } else {
+                    suspectList.push({
+                        qid: q.id,
+                        type: q.type,
+                        reason: match.reason,
+                        catalogId: page.id,
+                        contentId: Number(ex.id),
+                        pageTitle: page.title || '',
+                        q,
+                        entry
+                    });
+                }
+            }
+        }
+        if (i < targetPages.length - 1) await sleep(80);
+    }
+
+    const report = {
+        bookId,
+        bookTitle,
+        bankSource: bank.source,
+        bankTotal: bank.count,
+        scannedInCourse: seenBankIds.size,
+        verifiedCount: verifiedIds.size,
+        suspectCount: suspectList.length,
+        invalidCount: invalidList.length,
+        missingInBankCount,
+        invalidItems: invalidList,
+        suspectItems: suspectList.map(({ qid, type, reason, catalogId, contentId, pageTitle }) => ({
+            qid, type, reason, catalogId, contentId, pageTitle
+        }))
+    };
+    console.log('[QuestionBank 只读校验报告]', report);
+
+    // =========================================
+    // 阶段 2：用户自主确认是否对疑点题提交接口实测
+    // =========================================
+    let livePassedCount = 0;
+    let liveFailedCount = 0;
+    let liveSkippedCount = 0;
+
+    if (suspectList.length > 0 && typeof confirmLiveProbe === 'function') {
+        const blockMap = new Map();
+        for (const item of suspectList) {
+            const key = `${item.catalogId}:${item.contentId}`;
+            if (!blockMap.has(key)) {
+                blockMap.set(key, { catalogId: item.catalogId, contentId: item.contentId, items: [] });
+            }
+            blockMap.get(key).items.push(item);
+        }
+        const suspectBlocks = Array.from(blockMap.values());
+        const shouldProbe = await confirmLiveProbe({
+            bookId,
+            bookTitle,
+            learnMode: courseDetail?.learnMode,
+            verifiedCount: verifiedIds.size,
+            suspectCount: suspectList.length,
+            invalidCount: invalidList.length,
+            blockCount: suspectBlocks.length,
+            sampleItems: suspectList.slice(0, 6)
+        });
+
+        if (shouldProbe) {
+            for (let b = 0; b < suspectBlocks.length; b++) {
+                if (shouldStop && shouldStop()) throw new Error('STOPPED');
+                const blk = suspectBlocks[b];
+                if (onMainStatus) onMainStatus(`接口实测疑点 (${b + 1}/${suspectBlocks.length} 组)`);
+                if (onStepStatus) {
+                    onStepStatus(`实测通过 ${livePassedCount} · 纠偏 ${correctedMap.size} · 失败 ${liveFailedCount}`);
+                }
+
+                let echo;
+                try {
+                    echo = await getExerciseEcho(blk.contentId, bizId, contentType, apiOpts);
+                } catch (e) {
+                    if (e?.message === 'STOPPED') throw e;
+                    liveSkippedCount += blk.items.length;
+                    continue;
+                }
+                const leaves = flattenLeafQuestions(echo?.questionVOList || []);
+                const existingAnsMap = new Map((echo?.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
+
+                // 若同一习题块混有未作答口语子题，避免破坏口语数据，跳过该组实测
+                const hasMissingOral = leaves.some((q) => {
+                    if (!ORAL_TYPES.has(q.type)) return false;
+                    const r = existingAnsMap.get(Number(q.id));
+                    return !(r?.overWriteUserAnswer || r?.userAnswer);
+                });
+                if (hasMissingOral) {
+                    liveSkippedCount += blk.items.length;
+                    continue;
+                }
+
+                // 闯关模式下重测需先触发 rechallenge
+                if (courseDetail?.learnMode === 2 && echo.answerCount > 0) {
+                    try {
+                        await startRechallenge(bizId, blk.catalogId, apiOpts);
+                        await sleep(400);
+                    } catch {}
+                }
+
+                const questionItemList = leaves.map((q) => {
+                    const qid = Number(q.id);
+                    const bankEntry = bank.byId.get(String(qid));
+                    if (bankEntry && !ORAL_TYPES.has(q.type)) {
+                        return { questionId: qid, userAnswer: serializeAnswer(bankEntry.answer) };
+                    }
+                    const oldRec = existingAnsMap.get(qid);
+                    const oldAns = oldRec?.overWriteUserAnswer || oldRec?.userAnswer || '';
+                    return { questionId: qid, userAnswer: oldAns || buildTrialAnswer(q, 0) };
+                });
+
+                const submitRes = await submitExerciseAnswer(
+                    { bizId, contentType, catalogId: blk.catalogId, contentId: blk.contentId, questionItemList },
+                    apiOpts
+                );
+                const resMap = new Map((submitRes || []).map((a) => [Number(a.questionId), a]));
+
+                for (const item of blk.items) {
+                    const r = resMap.get(Number(item.qid));
+                    const isSub = item.q.obSub === 'sub';
+                    if (isSub || r?.answerStatus === 1) {
+                        livePassedCount += 1;
+                        verifiedIds.add(String(item.qid));
+                    } else {
+                        liveFailedCount += 1;
+                        // 尝试从响应提取真实标准答案写入纠偏表
+                        const fixedStr = r ? buildCorrectAnswer(item.q, r.answer, { strict: true }) : null;
+                        if (fixedStr) {
+                            const fixedStored = toStoredBankAnswer(fixedStr);
+                            if (validateAnswerAgainstQuestion(item.q, fixedStored).ok) {
+                                correctedMap.set(String(item.qid), {
+                                    type: item.q.type,
+                                    answer: fixedStored,
+                                    hash: computeQuestionHash(item.q),
+                                    verified: true,
+                                    ...(isSub ? { sub: true } : {})
+                                });
+                                console.warn(`[QuestionBank 实测纠偏] #${item.qid} 原答案未判对，已获取修正答案:`, fixedStored);
+                            }
+                        } else {
+                            console.error(`[QuestionBank 实测失败] #${item.qid} 提交未判对且暂未返回标准答案`, r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================
+    // 阶段 3：汇总结果并按需导出洁净修正版 JSON
+    // =========================================
+    const invalidIdSet = new Set(invalidList.map((x) => String(x.qid)));
+    const cleanedQuestions = {};
+    let newlyVerifiedCount = 0;
+
+    for (const [qid, entry] of bank.byId.entries()) {
+        if (invalidIdSet.has(qid)) continue;
+        if (correctedMap.has(qid)) {
+            cleanedQuestions[qid] = correctedMap.get(qid);
+            continue;
+        }
+        const nowVerified = entry.verified || verifiedIds.has(qid);
+        if (nowVerified && !entry.verified) newlyVerifiedCount += 1;
+        cleanedQuestions[qid] = {
+            type: entry.type,
+            answer: entry.answer,
+            ...(entry.hash ? { hash: entry.hash } : {}),
+            ...(nowVerified ? { verified: true } : {}),
+            ...(entry.sub ? { sub: true } : {})
+        };
+    }
+
+    const totalPassed = verifiedIds.size;
+    const unresolvedSuspects = Math.max(0, suspectList.length - livePassedCount - correctedMap.size);
+    const summaryText = `校验完成：实证 ${totalPassed} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
+    if (onMainStatus) onMainStatus(summaryText);
+    if (onStepStatus) {
+        onStepStatus(correctedMap.size > 0
+            ? `已自动纠偏 ${correctedMap.size} 题，详见控制台报告`
+            : (invalidList.length === 0 && unresolvedSuspects === 0
+                ? '全部命中题目均已实证无误！'
+                : '详细清单已输出至 F12 控制台'));
+    }
+
+    const hasImprovement = invalidList.length > 0 || correctedMap.size > 0 || newlyVerifiedCount > 0;
+    if (hasImprovement && typeof confirmDownloadClean === 'function') {
+        const shouldSave = await confirmDownloadClean({
+            bookId,
+            bookTitle,
+            totalClean: Object.keys(cleanedQuestions).length,
+            removedInvalid: invalidList.length,
+            correctedCount: correctedMap.size,
+            newlyVerifiedCount
+        });
+        if (shouldSave) {
+            const sortedQuestions = Object.fromEntries(
+                Object.entries(cleanedQuestions).sort((a, b) => Number(a[0]) - Number(b[0]))
+            );
+            const cleanObj = {
+                schemaVersion: 1,
+                bookId,
+                bookTitle: bookTitle || bank.bookTitle || '',
+                questionBankId,
+                updatedAt: new Date().toISOString().slice(0, 10),
+                questionCount: Object.keys(sortedQuestions).length,
+                questions: sortedQuestions
+            };
+            const filename = `${bookId}.json`;
+            downloadJsonFile(filename, cleanObj);
+            // 同步更新本地题库缓存
+            try {
+                await importLocalBankJson(JSON.stringify(cleanObj), bookId);
+            } catch {}
+            if (onStepStatus) onStepStatus(`已下载洁净版 ${filename} 并同步至本地缓存`);
+        }
+    }
+
+    return {
+        ok: true,
+        bookId,
+        verifiedCount: totalPassed,
+        suspectCount: unresolvedSuspects,
+        invalidCount: invalidList.length,
+        livePassedCount,
+        liveFailedCount,
+        liveSkippedCount,
+        correctedCount: correctedMap.size
     };
 }

@@ -138,6 +138,9 @@ const phrases = [
     'No, it is not.'
 ];
 
+const RANDOM_VOCABULARY_SET = new Set(vocabulary);
+const RANDOM_PHRASE_SET = new Set(phrases);
+
 const getRanWord = () => vocabulary[Math.floor(Math.random() * vocabulary.length)];
 const getRanPhrase = () => phrases[Math.floor(Math.random() * phrases.length)];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -160,4 +163,4 @@ const click_btn = async () => {
     await sleep(2000);
 };
 
-export { getRanWord, getRanPhrase, sleep, click_btn };
+export { RANDOM_VOCABULARY_SET, RANDOM_PHRASE_SET, getRanWord, getRanPhrase, sleep, click_btn };

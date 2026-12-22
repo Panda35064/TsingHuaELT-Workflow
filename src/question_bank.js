@@ -191,6 +191,8 @@ function compileBank(bookId, remoteData, localData) {
             type: entry.type || '',
             answer: entry.answer,
             hash: entry.hash || '',
+            verified: !!entry.verified,
+            sub: !!entry.sub,
             origin
         };
         byId.set(String(qid), normalized);
@@ -370,7 +372,9 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
         mergedQuestions[qid] = {
             type: entry.type || '',
             answer: entry.answer,
-            ...(entry.hash ? { hash: entry.hash } : {})
+            ...(entry.hash ? { hash: entry.hash } : {}),
+            ...(entry.verified ? { verified: true } : {}),
+            ...(entry.sub ? { sub: true } : {})
         };
         importedCount += 1;
     }

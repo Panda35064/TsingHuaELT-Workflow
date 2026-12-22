@@ -14,6 +14,7 @@ import {
     jumpToCatalogNode,
     doNewPage,
     exportCourseQuestionBank,
+    verifyCourseQuestionBank,
     pokeActivity
 } from './new_solver';
 import {
@@ -27,7 +28,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.1');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.2');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -183,6 +184,7 @@ function setButtonsState({ isRunning, isBusy }) {
     const saveBtn = document.getElementById('yun_save');
     const resetBtn = document.getElementById('yun_reset');
     const exportBtn = document.getElementById('yun_bank_export');
+    const verifyBtn = document.getElementById('yun_bank_verify');
     const importBtn = document.getElementById('yun_bank_import');
     const refreshBtn = document.getElementById('yun_bank_refresh');
     if (startBtn) {
@@ -203,6 +205,7 @@ function setButtonsState({ isRunning, isBusy }) {
     if (saveBtn) saveBtn.disabled = lockAction;
     if (resetBtn) resetBtn.disabled = lockAction;
     if (exportBtn) exportBtn.disabled = lockAction;
+    if (verifyBtn) verifyBtn.disabled = lockAction;
     if (importBtn) importBtn.disabled = lockAction;
     if (refreshBtn) refreshBtn.disabled = lockAction;
 }
@@ -762,7 +765,8 @@ function mountPanel() {
                 <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程题库</div>
                 <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
                 <div class="yun-bank-actions">
-                    <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并下载 JSON">导出题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并质检下载 JSON">导出题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只读交叉核验当前题库，疑点题可自主确认是否提交实测">校验题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
                     <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
@@ -868,6 +872,65 @@ function mountPanel() {
             } else {
                 console.error('[QuestionBank] 导出失败:', err);
                 setMainStatus('导出题库失败（详见控制台）');
+                setStepStatus(err?.message || String(err));
+            }
+        } finally {
+            running = false;
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
+    });
+
+    // 题库校验（阶段 1 纯只读核验 → 阶段 2 若有疑点题由用户确认是否接口实测 → 可选导出洁净版 JSON）
+    document.getElementById('yun_bank_verify').addEventListener('click', async () => {
+        if (busy) return;
+        busy = true;
+        running = true;
+        setButtonsState({ isRunning: true, isBusy: true });
+        try {
+            await verifyCourseQuestionBank({
+                onMainStatus: setMainStatus,
+                onStepStatus: setStepStatus,
+                shouldStop,
+                confirmLiveProbe: ({ learnMode, verifiedCount, suspectCount, invalidCount, blockCount, sampleItems }) => {
+                    const preview = sampleItems
+                        .map((x) => `  • #${x.qid} (${x.type})：${x.reason}`)
+                        .join('\n');
+                    const more = suspectCount > sampleItems.length ? `\n  ... 等共 ${suspectCount} 道疑点题` : '';
+                    const modeWarn = learnMode === 2
+                        ? '\n⚠️ 注意：当前为闯关模式，提交实测会触发该章重闯接口，请谨慎确认！\n'
+                        : '';
+                    return window.confirm(
+                        `只读校验已完成：\n` +
+                        `• 已实证通过：${verifiedCount} 题\n` +
+                        `• 明确脏数据：${invalidCount} 题（将在洁净版中剔除）\n` +
+                        `• 疑点题目：${suspectCount} 题（涉及 ${blockCount} 个习题块）\n\n` +
+                        `疑点示例：\n${preview}${more}\n${modeWarn}\n` +
+                        `是否对这 ${suspectCount} 道疑点题提交接口进行实测验证？\n` +
+                        `（点「取消」则不发任何提交请求，仅保留只读校验结果）`
+                    );
+                },
+                confirmDownloadClean: ({ bookId, totalClean, removedInvalid, correctedCount, newlyVerifiedCount }) => {
+                    return window.confirm(
+                        `题库校验结果可生成洁净实证版 (${bookId}.json)：\n` +
+                        `• 保留有效题数：${totalClean} 题\n` +
+                        `• 移除脏数据：${removedInvalid} 题\n` +
+                        `• 接口实测纠偏：${correctedCount} 题\n` +
+                        `• 新增实证满分标记：${newlyVerifiedCount} 题\n\n` +
+                        `是否立即下载修正后的 ${bookId}.json 并同步到本地缓存？`
+                    );
+                }
+            });
+            const route = parseReaderRoute();
+            const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
+            if (detail && route) await ensureBankStatusLoaded(detail, route, false);
+        } catch (err) {
+            if (err?.message === 'STOPPED') {
+                setMainStatus('已手动停止校验');
+                setStepStatus('');
+            } else {
+                console.error('[QuestionBank] 校验失败:', err);
+                setMainStatus('校验题库失败（详见控制台）');
                 setStepStatus(err?.message || String(err));
             }
         } finally {
