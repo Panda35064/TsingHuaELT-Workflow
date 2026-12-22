@@ -30,7 +30,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.5');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.6');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {

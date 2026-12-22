@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.6.5
+// @version     0.6.6
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -1248,6 +1248,7 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
         let evalTimer = null;
         let stopPollTimer = null;
         let feedTimer = null;
+        let feedChannel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
 
         const clearAllTimers = () => {
             if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
@@ -1255,6 +1256,25 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
             if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
             if (stopPollTimer) { clearInterval(stopPollTimer); stopPollTimer = null; }
             if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
+            if (feedChannel) {
+                try { feedChannel.port1.onmessage = null; } catch {}
+                try { feedChannel.port1.close(); } catch {}
+                try { feedChannel.port2.close(); } catch {}
+                feedChannel = null;
+            }
+        };
+
+        // 使用 MessageChannel 宏任务调度分批发送：免疫虚拟桌面 / visibility=hidden 下的 1s/60s 定时器深度节流
+        const scheduleFeed = (fn) => {
+            if (settled) return;
+            if (feedChannel) {
+                feedChannel.port1.onmessage = () => {
+                    if (!settled) fn();
+                };
+                feedChannel.port2.postMessage(0);
+            } else {
+                feedTimer = setTimeout(fn, 10);
+            }
         };
 
         const done = (fn, val, isErr = false) => {
@@ -1305,9 +1325,23 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
                     }
                 }));
 
-                // 异步分批流式发送 PCM（对齐官方 SDK _feedBuf，防止单 tick 爆灌触发 1006，同时限制让出次数防虚拟桌面节流）
+                // 异步分批流式发送 PCM（使用 MessageChannel 免疫后台/虚拟桌面 setTimeout 60s 节流，同时保留真实拥塞背压控制）
                 let offset = 0;
                 const sendStartAt = Date.now();
+                const sendStopCmd = () => {
+                    if (settled || ws.readyState !== RawWS.OPEN) return;
+                    try {
+                        ws.send(JSON.stringify({ cmd: 'stop' }));
+                        if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
+                        diag.sendMs = Date.now() - sendStartAt;
+                        diag.stage = 'waiting-result';
+                        evalTimer = setTimeout(() => {
+                            done(reject, new Error(`Chivox WebSocket 评测超时 (${Math.round(CHIVOX_EVAL_TIMEOUT_MS / 1000)}s)`), true);
+                        }, CHIVOX_EVAL_TIMEOUT_MS);
+                    } catch (err) {
+                        done(reject, err, true);
+                    }
+                };
                 const feedBatch = () => {
                     if (settled) return;
                     if (shouldStop && shouldStop()) {
@@ -1318,7 +1352,7 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
 
                     let sentInBatch = 0;
                     while (offset < pcmBuf.byteLength && sentInBatch < 4) {
-                        if (ws.bufferedAmount > 65536 && sentInBatch > 0) break;
+                        if (ws.bufferedAmount > 262144 && sentInBatch > 0) break;
                         ws.send(pcmBuf.slice(offset, offset + chunkSize));
                         offset += chunkSize;
                         diag.chunksSent += 1;
@@ -1326,25 +1360,16 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
                     }
 
                     if (offset < pcmBuf.byteLength) {
-                        feedTimer = setTimeout(feedBatch, 10);
+                        if (ws.bufferedAmount > 262144) {
+                            feedTimer = setTimeout(feedBatch, 50);
+                        } else {
+                            scheduleFeed(feedBatch);
+                        }
                     } else {
-                        feedTimer = setTimeout(() => {
-                            if (settled || ws.readyState !== RawWS.OPEN) return;
-                            try {
-                                ws.send(JSON.stringify({ cmd: 'stop' }));
-                                if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
-                                diag.sendMs = Date.now() - sendStartAt;
-                                diag.stage = 'waiting-result';
-                                evalTimer = setTimeout(() => {
-                                    done(reject, new Error(`Chivox WebSocket 评测超时 (${Math.round(CHIVOX_EVAL_TIMEOUT_MS / 1000)}s)`), true);
-                                }, CHIVOX_EVAL_TIMEOUT_MS);
-                            } catch (err) {
-                                done(reject, err, true);
-                            }
-                        }, 15);
+                        scheduleFeed(sendStopCmd);
                     }
                 };
-                feedTimer = setTimeout(feedBatch, 10);
+                scheduleFeed(feedBatch);
             } catch (err) {
                 done(reject, err, true);
             }
@@ -1442,6 +1467,12 @@ async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent', s
     }
     if (!pcmBuf) {
         pcmBuf = await getFallbackSpeechPcm();
+    }
+    // 口语简答（en.asr.G4）若题干附带超长对话原音，截断前 15s（480KB）送评即可，提速并防触发时长上限
+    const MAX_ORAL_ANSWER_PCM_BYTES = 15 * 32000;
+    if (mode === 'oral_answer' && pcmBuf.byteLength > MAX_ORAL_ANSWER_PCM_BYTES) {
+        console.log(`[Chivox] 口语简答音频较长 (${(pcmBuf.byteLength / 32000).toFixed(1)}s)，截取前 15s 送评`);
+        pcmBuf = pcmBuf.slice(0, MAX_ORAL_ANSWER_PCM_BYTES);
     }
 
     let lastErr = null;
@@ -4854,7 +4885,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.6.5" : 0);
+    ( true ? "0.6.6" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
