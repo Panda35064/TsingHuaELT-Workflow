@@ -27,7 +27,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.0');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.1');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -502,30 +502,36 @@ async function runAutoLoop() {
 let metaFetchingKey = '';
 let bankFetchingId = '';
 
-function setBankStatusText(text, isHit = false) {
+function setBankStatusText(text, isHit = false, bookId = '') {
     const el = document.getElementById('yun_bank_status');
-    if (!el) return;
-    el.textContent = String(text || '');
-    el.classList.toggle('hit', !!isHit);
+    const idEl = document.getElementById('yun_bank_id');
+    if (el) {
+        el.textContent = String(text || '');
+        el.classList.toggle('hit', !!isHit);
+    }
+    if (idEl) {
+        idEl.textContent = bookId ? `教程ID: ${bookId}` : '';
+        idEl.style.display = bookId ? 'block' : 'none';
+    }
 }
 
 function renderBankStatusFromCache(bookId, bank) {
     if (!bookId) {
-        setBankStatusText('进入课程后自动识别教程 ID', false);
+        setBankStatusText('进入课程后自动识别教程题库', false, '');
         return;
     }
     if (!bank) {
-        setBankStatusText(`教程 ${bookId} · 检测题库中...`, false);
+        setBankStatusText('正在检测当前教程题库...', false, bookId);
         return;
     }
     if (bank.source === 'merged') {
-        setBankStatusText(`教程 ${bookId} · 云端+本地 ${bank.count} 题`, true);
+        setBankStatusText(`云端+本地题库 · ${bank.count} 题`, true, bookId);
     } else if (bank.source === 'local') {
-        setBankStatusText(`教程 ${bookId} · 本地题库 ${bank.count} 题`, true);
+        setBankStatusText(`本地题库已就绪 · ${bank.count} 题`, true, bookId);
     } else if (bank.source === 'remote') {
-        setBankStatusText(`教程 ${bookId} · 云端题库 ${bank.count} 题`, true);
+        setBankStatusText(`云端题库已就绪 · ${bank.count} 题`, true, bookId);
     } else {
-        setBankStatusText(`教程 ${bookId} · 暂无题库（自动回退试错）`, false);
+        setBankStatusText('暂无题库 · 答题自动转试错', false, bookId);
     }
 }
 
@@ -548,7 +554,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
         renderBankStatusFromCache(bookId, bank);
         return bank;
     } catch {
-        setBankStatusText(`教程 ${bookId} · 题库拉取失败（自动试错）`, false);
+        setBankStatusText('题库拉取失败 · 自动转试错', false, bookId);
         return null;
     } finally {
         if (bankFetchingId === bookId) bankFetchingId = '';
@@ -753,7 +759,8 @@ function mountPanel() {
                 }).join('')}
             </div>
             <div class="yun-bank-box">
-                <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程 ID</div>
+                <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程题库</div>
+                <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
                 <div class="yun-bank-actions">
                     <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并下载 JSON">导出题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>

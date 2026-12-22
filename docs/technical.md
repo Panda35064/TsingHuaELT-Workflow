@@ -61,6 +61,9 @@ npm run build
 
 ## 📋 更新记录
 
+### v0.6.1
+1. 精简润色悬浮面板中「答题模式」选项文案，并将题库状态与教程 ID 拆分为清晰双行展示（教程 ID 支持直接选中复制），解决窄面板文字溢出省略问题。
+
 ### v0.6.0
 1. **新增「题库模式」与云端/本地题库系统**：
    - 自动识别全站统一教程 ID（`courseDetail.parentId`），进入课程后自动按 `bookId` 联网拉取配套独立仓库 [TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 题库（支持 `gh-proxy → jsDelivr → GitHub Raw` 三源容灾与 12 小时本地缓存）。

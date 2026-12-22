@@ -23,12 +23,12 @@ const ANSWER_MODES = {
     bank: {
         id: 'bank',
         label: '题库模式',
-        desc: '查云端/本地题库1次满分，未命中自动试错'
+        desc: '查库直答，缺题自动试错'
     },
     trial: {
         id: 'trial',
         label: '试错模式',
-        desc: '按课程显答次数自动试错拿标准答案'
+        desc: '自动试错拿答案再交满分'
     }
 };
 
