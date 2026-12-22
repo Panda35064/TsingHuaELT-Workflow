@@ -257,6 +257,22 @@
     cursor: not-allowed;
 }
 
+.yunPanel .yun-mini-btn-full {
+    grid-column: 1 / -1;
+}
+
+.yunPanel .yun-mini-btn-danger {
+    border-color: #f3c4c4;
+    color: #b91c1c;
+    background: #fff8f8;
+}
+
+.yunPanel .yun-mini-btn-danger:hover:not(:disabled) {
+    border-color: #dc2626;
+    color: #991b1b;
+    background: #fee2e2;
+}
+
 .yunPanel .yun-input-row {
     display: flex;
     align-items: center;

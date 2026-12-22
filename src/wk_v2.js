@@ -21,14 +21,15 @@ import {
     getBookMeta,
     loadBookBank,
     getCachedBookBank,
-    importLocalBankJson
+    importLocalBankJson,
+    clearLocalBank
 } from './question_bank';
 import yun_css from './assets/yun.css.txt';
 
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.3');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.4');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -187,6 +188,7 @@ function setButtonsState({ isRunning, isBusy }) {
     const verifyBtn = document.getElementById('yun_bank_verify');
     const importBtn = document.getElementById('yun_bank_import');
     const refreshBtn = document.getElementById('yun_bank_refresh');
+    const clearLocalBtn = document.getElementById('yun_bank_clear_local');
     if (startBtn) {
         if (isRunning) {
             startBtn.textContent = '停止';
@@ -208,6 +210,7 @@ function setButtonsState({ isRunning, isBusy }) {
     if (verifyBtn) verifyBtn.disabled = lockAction;
     if (importBtn) importBtn.disabled = lockAction;
     if (refreshBtn) refreshBtn.disabled = lockAction;
+    if (clearLocalBtn) clearLocalBtn.disabled = lockAction;
 }
 
 async function waitDelayWithCountdown(ms) {
@@ -505,6 +508,15 @@ async function runAutoLoop() {
 let metaFetchingKey = '';
 let bankFetchingId = '';
 
+function setClearLocalBtnVisible(visible, localCount = 0) {
+    const btn = document.getElementById('yun_bank_clear_local');
+    if (!btn) return;
+    btn.style.display = visible ? 'block' : 'none';
+    if (visible) {
+        btn.textContent = localCount > 0 ? `清空本地 (${localCount} 题) · 仅走云端` : '清空本地题库 · 仅走云端';
+    }
+}
+
 function setBankStatusText(text, isHit = false, bookId = '') {
     const el = document.getElementById('yun_bank_status');
     const idEl = document.getElementById('yun_bank_id');
@@ -516,17 +528,21 @@ function setBankStatusText(text, isHit = false, bookId = '') {
         idEl.textContent = bookId ? `教程ID: ${bookId}` : '';
         idEl.style.display = bookId ? 'block' : 'none';
     }
+    if (!bookId) setClearLocalBtnVisible(false);
 }
 
 function renderBankStatusFromCache(bookId, bank) {
     if (!bookId) {
         setBankStatusText('进入课程后自动识别教程题库', false, '');
+        setClearLocalBtnVisible(false);
         return;
     }
     if (!bank) {
         setBankStatusText('正在检测当前教程题库...', false, bookId);
+        setClearLocalBtnVisible(false);
         return;
     }
+    setClearLocalBtnVisible(bank.localCount > 0, bank.localCount);
     const verPart = bank.bankVersion ? ` ${bank.bankVersion}` : '';
     if (bank.source === 'merged') {
         setBankStatusText(`云端+本地${verPart} · ${bank.count} 题`, true, bookId);
@@ -770,6 +786,7 @@ function mountPanel() {
                     <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只读交叉核验当前题库，疑点题可自主确认是否提交实测">校验题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
+                    <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
                     <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
                 </div>
             </div>
@@ -1014,6 +1031,49 @@ function mountPanel() {
             }
         } catch (err) {
             setMainStatus('刷新云端题库失败');
+            setStepStatus(err?.message || String(err));
+        } finally {
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
+    });
+
+    document.getElementById('yun_bank_clear_local').addEventListener('click', async () => {
+        if (busy) return;
+        const route = parseReaderRoute();
+        if (!route || route.readerType === 'textbook') {
+            setMainStatus('请先进入课程学习页面');
+            return;
+        }
+        const detail = runtimeCache.courseDetailMap.get(String(route.bizId)) || await getCourseDetail(route.bizId);
+        const { bookId } = getBookMeta(detail, route);
+        if (!bookId) {
+            setMainStatus('未识别到当前教程 ID');
+            return;
+        }
+        const cached = getCachedBookBank(bookId);
+        const localCount = cached?.localCount || 0;
+        const ok = window.confirm(
+            `确定清空当前教程（${bookId}）的本地题库缓存${localCount ? `（共 ${localCount} 题）` : ''}吗？\n\n` +
+            `清空后将恢复仅使用 GitHub 云端题库（未收录时自动回退试错模式）。`
+        );
+        if (!ok) return;
+
+        busy = true;
+        setButtonsState({ isRunning: false, isBusy: true });
+        try {
+            await clearLocalBank(bookId);
+            const bank = await ensureBankStatusLoaded(detail, route, false);
+            setMainStatus('已清空本地题库');
+            if (bank && bank.count > 0) {
+                const verStr = bank.bankVersion ? ` ${bank.bankVersion}` : '';
+                setStepStatus(`当前仅走云端题库${verStr}（${bank.count} 题）`);
+            } else {
+                setStepStatus('云端暂未收录本教程，答题自动回退试错');
+            }
+        } catch (err) {
+            console.error('[QuestionBank] 清空本地题库失败:', err);
+            setMainStatus('清空本地题库失败');
             setStepStatus(err?.message || String(err));
         } finally {
             busy = false;

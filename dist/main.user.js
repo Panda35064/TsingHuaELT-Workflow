@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.6.3
+// @version     0.6.4
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -4780,7 +4780,7 @@ async function verifyCourseQuestionBank({
 }
 
 ;// CONCATENATED MODULE: ./src/assets/yun.css.txt
-const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-body {\n    max-height: calc(100vh - 110px);\n    overflow-y: auto;\n    padding-right: 2px;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-bank-box {\n    margin: -2px 0 6px;\n    padding: 5px 7px;\n    border-radius: 6px;\n    background: #f8f7fc;\n    border: 1px dashed #d8d4eb;\n}\n\n.yunPanel .yun-bank-status {\n    font-size: 11px;\n    color: #4b5563;\n    margin-bottom: 2px;\n    line-height: 1.35;\n}\n\n.yunPanel .yun-bank-status.hit {\n    color: #5b21b6;\n    font-weight: 600;\n}\n\n.yunPanel .yun-bank-id {\n    font-size: 10px;\n    color: #6b7280;\n    margin-bottom: 5px;\n    line-height: 1.3;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n    user-select: text;\n}\n\n.yunPanel .yun-bank-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px;\n}\n\n.yunPanel .yun-mini-btn {\n    width: 100%;\n    height: 23px;\n    padding: 0 4px;\n    border-radius: 5px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #374151;\n    font-size: 11px;\n    cursor: pointer;\n    transition: all 0.15s ease;\n}\n\n.yunPanel .yun-mini-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-mini-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
+const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-body {\n    max-height: calc(100vh - 110px);\n    overflow-y: auto;\n    padding-right: 2px;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-bank-box {\n    margin: -2px 0 6px;\n    padding: 5px 7px;\n    border-radius: 6px;\n    background: #f8f7fc;\n    border: 1px dashed #d8d4eb;\n}\n\n.yunPanel .yun-bank-status {\n    font-size: 11px;\n    color: #4b5563;\n    margin-bottom: 2px;\n    line-height: 1.35;\n}\n\n.yunPanel .yun-bank-status.hit {\n    color: #5b21b6;\n    font-weight: 600;\n}\n\n.yunPanel .yun-bank-id {\n    font-size: 10px;\n    color: #6b7280;\n    margin-bottom: 5px;\n    line-height: 1.3;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n    user-select: text;\n}\n\n.yunPanel .yun-bank-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px;\n}\n\n.yunPanel .yun-mini-btn {\n    width: 100%;\n    height: 23px;\n    padding: 0 4px;\n    border-radius: 5px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #374151;\n    font-size: 11px;\n    cursor: pointer;\n    transition: all 0.15s ease;\n}\n\n.yunPanel .yun-mini-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-mini-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-mini-btn-full {\n    grid-column: 1 / -1;\n}\n\n.yunPanel .yun-mini-btn-danger {\n    border-color: #f3c4c4;\n    color: #b91c1c;\n    background: #fff8f8;\n}\n\n.yunPanel .yun-mini-btn-danger:hover:not(:disabled) {\n    border-color: #dc2626;\n    color: #991b1b;\n    background: #fee2e2;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
 ;// CONCATENATED MODULE: ./src/wk_v2.js
 
 
@@ -4794,7 +4794,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.6.3" : 0);
+    ( true ? "0.6.4" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -4953,6 +4953,7 @@ function setButtonsState({ isRunning, isBusy }) {
     const verifyBtn = document.getElementById('yun_bank_verify');
     const importBtn = document.getElementById('yun_bank_import');
     const refreshBtn = document.getElementById('yun_bank_refresh');
+    const clearLocalBtn = document.getElementById('yun_bank_clear_local');
     if (startBtn) {
         if (isRunning) {
             startBtn.textContent = '停止';
@@ -4974,6 +4975,7 @@ function setButtonsState({ isRunning, isBusy }) {
     if (verifyBtn) verifyBtn.disabled = lockAction;
     if (importBtn) importBtn.disabled = lockAction;
     if (refreshBtn) refreshBtn.disabled = lockAction;
+    if (clearLocalBtn) clearLocalBtn.disabled = lockAction;
 }
 
 async function waitDelayWithCountdown(ms) {
@@ -5271,6 +5273,15 @@ async function runAutoLoop() {
 let metaFetchingKey = '';
 let bankFetchingId = '';
 
+function setClearLocalBtnVisible(visible, localCount = 0) {
+    const btn = document.getElementById('yun_bank_clear_local');
+    if (!btn) return;
+    btn.style.display = visible ? 'block' : 'none';
+    if (visible) {
+        btn.textContent = localCount > 0 ? `清空本地 (${localCount} 题) · 仅走云端` : '清空本地题库 · 仅走云端';
+    }
+}
+
 function setBankStatusText(text, isHit = false, bookId = '') {
     const el = document.getElementById('yun_bank_status');
     const idEl = document.getElementById('yun_bank_id');
@@ -5282,17 +5293,21 @@ function setBankStatusText(text, isHit = false, bookId = '') {
         idEl.textContent = bookId ? `教程ID: ${bookId}` : '';
         idEl.style.display = bookId ? 'block' : 'none';
     }
+    if (!bookId) setClearLocalBtnVisible(false);
 }
 
 function renderBankStatusFromCache(bookId, bank) {
     if (!bookId) {
         setBankStatusText('进入课程后自动识别教程题库', false, '');
+        setClearLocalBtnVisible(false);
         return;
     }
     if (!bank) {
         setBankStatusText('正在检测当前教程题库...', false, bookId);
+        setClearLocalBtnVisible(false);
         return;
     }
+    setClearLocalBtnVisible(bank.localCount > 0, bank.localCount);
     const verPart = bank.bankVersion ? ` ${bank.bankVersion}` : '';
     if (bank.source === 'merged') {
         setBankStatusText(`云端+本地${verPart} · ${bank.count} 题`, true, bookId);
@@ -5536,6 +5551,7 @@ function mountPanel() {
                     <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只读交叉核验当前题库，疑点题可自主确认是否提交实测">校验题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
+                    <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
                     <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
                 </div>
             </div>
@@ -5780,6 +5796,49 @@ function mountPanel() {
             }
         } catch (err) {
             setMainStatus('刷新云端题库失败');
+            setStepStatus(err?.message || String(err));
+        } finally {
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
+    });
+
+    document.getElementById('yun_bank_clear_local').addEventListener('click', async () => {
+        if (busy) return;
+        const route = parseReaderRoute();
+        if (!route || route.readerType === 'textbook') {
+            setMainStatus('请先进入课程学习页面');
+            return;
+        }
+        const detail = runtimeCache.courseDetailMap.get(String(route.bizId)) || await getCourseDetail(route.bizId);
+        const { bookId } = getBookMeta(detail, route);
+        if (!bookId) {
+            setMainStatus('未识别到当前教程 ID');
+            return;
+        }
+        const cached = getCachedBookBank(bookId);
+        const localCount = cached?.localCount || 0;
+        const ok = window.confirm(
+            `确定清空当前教程（${bookId}）的本地题库缓存${localCount ? `（共 ${localCount} 题）` : ''}吗？\n\n` +
+            `清空后将恢复仅使用 GitHub 云端题库（未收录时自动回退试错模式）。`
+        );
+        if (!ok) return;
+
+        busy = true;
+        setButtonsState({ isRunning: false, isBusy: true });
+        try {
+            await clearLocalBank(bookId);
+            const bank = await ensureBankStatusLoaded(detail, route, false);
+            setMainStatus('已清空本地题库');
+            if (bank && bank.count > 0) {
+                const verStr = bank.bankVersion ? ` ${bank.bankVersion}` : '';
+                setStepStatus(`当前仅走云端题库${verStr}（${bank.count} 题）`);
+            } else {
+                setStepStatus('云端暂未收录本教程，答题自动回退试错');
+            }
+        } catch (err) {
+            console.error('[QuestionBank] 清空本地题库失败:', err);
+            setMainStatus('清空本地题库失败');
             setStepStatus(err?.message || String(err));
         } finally {
             busy = false;
