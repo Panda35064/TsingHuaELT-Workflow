@@ -6,7 +6,7 @@
 
 **适配最新版清华社英语在线的全题型自动答题与学习助手**
 
-全 24 种题型 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
+全 24 种题型 ｜ 云端题库直答 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
 <a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.6.0-76bad9"></a>
@@ -16,6 +16,7 @@
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769">脚本猫安装</a> ｜
 <a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js">GitHub 直装</a> ｜
+<a href="https://github.com/Panda35064/TsingHuaELT-QuestionBank">云端题库</a> ｜
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md">使用指南</a> ｜
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/technical.md">技术文档</a> ｜
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/issues">问题提交</a>
@@ -52,10 +53,19 @@
 > [!WARNING]
 > Edge / Chrome 会在窗口最小化或标签页切后台后休眠页面并冻结定时器。自动挂课时请**保持标签页活跃**，或将 `www.tsinghuaelt.com` 加入浏览器「永不休眠的站点」。
 
+## 📖 云端题库与共建
+
+脚本配套维护独立的静态云端题库仓库：**[Panda35064/TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank)**（按清华社全站统一教程 ID `parentId` 索引，仅存题目 ID 与答案映射，不含课文原文与隐私信息）：
+
+- **开箱即用**：默认启用「**题库模式**」，进入课程后自动通过国内多源镜像（`gh-proxy` → `jsDelivr` → `GitHub Raw`）拉取对应教程题库并缓存，命中直接 **1 次提交满分**（省去 3 次试错，请求量降 75%）；若当前教材暂未收录或个别新题未命中，自动无缝回退「试错模式」补答。
+- **导出与本地导入**：在已刷完的课程页点击面板「**导出题库**」（纯只读 `GET` 扫描，不触发限频）可下载 `<bookId>.json`；在其他账号点击「**导入JSON**」即可本地立即生效。
+- **欢迎共建新教材**：如果你手头有未收录教材的导出文件，欢迎前往 [TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 提交 Pull Request 或 Issue 补充！
+
 ## 📚 详细文档
 
 | 文档 | 内容 |
 |---|---|
+| [云端题库仓库](https://github.com/Panda35064/TsingHuaELT-QuestionBank) | 已收录教材索引、题库 JSON 格式规范与新教材贡献合并指南 |
 | [使用指南与题型支持](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md) | 面板配置项说明、全部 24 种支持题型一览与详细常见问题 |
 | [技术细节与开发文档](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/technical.md) | 项目结构、新版适配与免麦评测原理、源码构建方式与更新记录 |
 
