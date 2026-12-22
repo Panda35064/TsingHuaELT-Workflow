@@ -28,7 +28,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.2');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.3');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -527,12 +527,13 @@ function renderBankStatusFromCache(bookId, bank) {
         setBankStatusText('正在检测当前教程题库...', false, bookId);
         return;
     }
+    const verPart = bank.bankVersion ? ` ${bank.bankVersion}` : '';
     if (bank.source === 'merged') {
-        setBankStatusText(`云端+本地题库 · ${bank.count} 题`, true, bookId);
+        setBankStatusText(`云端+本地${verPart} · ${bank.count} 题`, true, bookId);
     } else if (bank.source === 'local') {
-        setBankStatusText(`本地题库已就绪 · ${bank.count} 题`, true, bookId);
+        setBankStatusText(`本地题库${verPart} · ${bank.count} 题`, true, bookId);
     } else if (bank.source === 'remote') {
-        setBankStatusText(`云端题库已就绪 · ${bank.count} 题`, true, bookId);
+        setBankStatusText(`云端题库${verPart} · ${bank.count} 题`, true, bookId);
     } else {
         setBankStatusText('暂无题库 · 答题自动转试错', false, bookId);
     }
@@ -892,7 +893,7 @@ function mountPanel() {
                 onMainStatus: setMainStatus,
                 onStepStatus: setStepStatus,
                 shouldStop,
-                confirmLiveProbe: ({ learnMode, verifiedCount, suspectCount, invalidCount, blockCount, sampleItems }) => {
+                confirmLiveProbe: ({ bookId, learnMode, verifiedCount, suspectCount, invalidCount, blockCount, sampleItems }) => {
                     const preview = sampleItems
                         .map((x) => `  • #${x.qid} (${x.type})：${x.reason}`)
                         .join('\n');
@@ -903,11 +904,28 @@ function mountPanel() {
                     return window.confirm(
                         `只读校验已完成：\n` +
                         `• 已实证通过：${verifiedCount} 题\n` +
-                        `• 明确脏数据：${invalidCount} 题（将在洁净版中剔除）\n` +
+                        `• 明确脏数据：${invalidCount} 题（将在修复补丁中删除）\n` +
                         `• 疑点题目：${suspectCount} 题（涉及 ${blockCount} 个习题块）\n\n` +
                         `疑点示例：\n${preview}${more}\n${modeWarn}\n` +
                         `是否对这 ${suspectCount} 道疑点题提交接口进行实测验证？\n` +
-                        `（点「取消」则不发任何提交请求，仅保留只读校验结果）`
+                        `• 若实测判错，脚本会自动拿回真答案并立即帮账号改回满分\n` +
+                        `• 核查完毕后可导出 patch_${bookId}.json 合并修复仓库题库\n` +
+                        `（点「取消」则不发任何提交请求，仅保留只读结果）`
+                    );
+                },
+                confirmDownloadPatch: ({ bookId, bankVersion, correctedCount, removedInvalid, unresolvedSuspects, restoredQuestionCount, failedRestoreCount }) => {
+                    const verTip = bankVersion ? `（基于 ${bankVersion}）` : '';
+                    const restoreLine = restoredQuestionCount > 0
+                        ? `• 已自动恢复账号满分：${restoredQuestionCount} 题${failedRestoreCount > 0 ? `（另有 ${failedRestoreCount} 题待手动核查）` : ''}\n`
+                        : '';
+                    return window.confirm(
+                        `题库核查完成${verTip}，可导出疑点/错题修复补丁 (patch_${bookId}.json)：\n` +
+                        `• 实测纠偏题数：${correctedCount} 题\n` +
+                        `• 待删除脏数据：${removedInvalid} 题\n` +
+                        `• 未实测/待查疑点：${unresolvedSuspects} 题\n` +
+                        restoreLine +
+                        `\n下载后可直接交给题库仓库 merge_bank.mjs 一键合并修复并自动递增版本号。\n` +
+                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并同步修正本地缓存' : ''}？`
                     );
                 },
                 confirmDownloadClean: ({ bookId, totalClean, removedInvalid, correctedCount, newlyVerifiedCount }) => {
@@ -984,7 +1002,8 @@ function mountPanel() {
             const detail = runtimeCache.courseDetailMap.get(String(route.bizId)) || await getCourseDetail(route.bizId);
             const bank = await ensureBankStatusLoaded(detail, route, true);
             if (bank && bank.count > 0) {
-                setMainStatus(`题库已就绪（共 ${bank.count} 题）`);
+                const verStr = bank.bankVersion ? ` ${bank.bankVersion}` : '';
+                setMainStatus(`题库已就绪${verStr}（${bank.count} 题）`);
                 setStepStatus(bank.source === 'merged'
                     ? `云端 ${bank.remoteCount} 题 + 本地 ${bank.localCount} 题`
                     : (bank.source === 'remote' ? '来自云端 GitHub 题库' : '来自本地导入题库'));

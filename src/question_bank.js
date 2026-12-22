@@ -221,9 +221,19 @@ function compileBank(bookId, remoteData, localData) {
     else if (hasLocal) source = 'local';
     else if (hasRemote) source = 'remote';
 
+    const remoteVersion = String(remoteData?.bankVersion || '').trim();
+    const localVersion = String(localData?.bankVersion || '').trim();
+    const bankVersion = source === 'local'
+        ? localVersion
+        : (source === 'remote' ? remoteVersion : (localVersion || remoteVersion));
+
     return {
         bookId: String(bookId),
         bookTitle: localData?.bookTitle || remoteData?.bookTitle || '',
+        bankVersion,
+        remoteVersion,
+        localVersion,
+        updatedAt: localData?.updatedAt || remoteData?.updatedAt || '',
         source,
         count: byId.size,
         remoteCount: hasRemote ? Object.keys(remoteData.questions).length : 0,
@@ -357,7 +367,9 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
 
     const bookId = String(parsed?.bookId || '').trim();
     if (!bookId) throw new Error('题库文件缺少有效的 bookId 字段');
-    if (!parsed?.questions || typeof parsed.questions !== 'object' || Array.isArray(parsed.questions)) {
+    const hasQuestionsObj = parsed?.questions && typeof parsed.questions === 'object' && !Array.isArray(parsed.questions);
+    const hasRemovedArr = Array.isArray(parsed?.removedQuestionIds);
+    if (!hasQuestionsObj && !hasRemovedArr) {
         throw new Error('题库文件缺少有效的 questions 对象');
     }
 
@@ -365,8 +377,19 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
     const mergedQuestions = { ...(existing?.questions || {}) };
     let importedCount = 0;
     let addedCount = 0;
+    let removedCount = 0;
 
-    for (const [qid, entry] of Object.entries(parsed.questions)) {
+    if (hasRemovedArr) {
+        for (const rid of parsed.removedQuestionIds) {
+            const k = String(rid);
+            if (mergedQuestions[k]) {
+                delete mergedQuestions[k];
+                removedCount += 1;
+            }
+        }
+    }
+
+    for (const [qid, entry] of Object.entries(parsed.questions || {})) {
         if (!entry || entry.answer === undefined || entry.answer === null || entry.answer === '') continue;
         if (!mergedQuestions[qid]) addedCount += 1;
         mergedQuestions[qid] = {
@@ -379,15 +402,17 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
         importedCount += 1;
     }
 
-    if (importedCount === 0) {
+    if (importedCount === 0 && removedCount === 0) {
         throw new Error('该题库文件中没有可用的答案条目');
     }
 
+    const resolvedVersion = String(parsed.bankVersion || parsed.baseBankVersion || existing?.bankVersion || '').trim();
     const saved = {
         schemaVersion: 1,
         bookId,
         bookTitle: String(parsed.bookTitle || existing?.bookTitle || '').trim(),
         questionBankId: Number(parsed.questionBankId || existing?.questionBankId) || 0,
+        ...(resolvedVersion ? { bankVersion: resolvedVersion } : {}),
         updatedAt: new Date().toISOString().slice(0, 10),
         questionCount: Object.keys(mergedQuestions).length,
         questions: mergedQuestions
@@ -400,8 +425,10 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
         ok: true,
         bookId,
         bookTitle: saved.bookTitle,
+        bankVersion: saved.bankVersion || '',
         importedCount,
         addedCount,
+        removedCount,
         totalCount: saved.questionCount,
         matchesCurrentBook: !currentBookId || String(currentBookId) === bookId
     };
