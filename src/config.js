@@ -18,6 +18,20 @@ function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
     return Math.floor(Math.random() * (MAX - MIN) + MIN);
 }
 
+// 两档答题模式（默认 bank 题库优先，未命中自动回退试错）
+const ANSWER_MODES = {
+    bank: {
+        id: 'bank',
+        label: '题库模式',
+        desc: '查云端/本地题库1次满分，未命中自动试错'
+    },
+    trial: {
+        id: 'trial',
+        label: '试错模式',
+        desc: '按课程显答次数自动试错拿标准答案'
+    }
+};
+
 // 三档答题节奏配置（默认 balanced 甜品均衡档）
 const SPEED_PROFILES = {
     fast: {
@@ -72,6 +86,7 @@ const DEFAULT_CONFIG = {
     autostop: false,
     autorecord: true,
     redo: false,
+    answerMode: 'bank',
     speedMode: 'balanced',
     delay: SPEED_PROFILES.balanced.defaultDelay,
     loop: 0 // 0 表示自动按课程 errorNumShow 试错
@@ -105,6 +120,9 @@ function updateUserConfig(saved) {
             user_config._v5Migrated = true;
         }
     }
+    if (!ANSWER_MODES[user_config.answerMode]) {
+        user_config.answerMode = DEFAULT_CONFIG.answerMode;
+    }
     if (!SPEED_PROFILES[user_config.speedMode]) {
         user_config.speedMode = DEFAULT_CONFIG.speedMode;
     }
@@ -121,6 +139,7 @@ export {
     submitDelay,
     pageNextDelay,
     inputDelay,
+    ANSWER_MODES,
     SPEED_PROFILES,
     getSpeedProfile,
     allauto,

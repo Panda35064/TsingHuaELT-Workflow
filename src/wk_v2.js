@@ -1,7 +1,7 @@
 import { sleep, extendConsole, click_btn } from './utils';
 import { initHook, runtimeCache } from './hook';
 import { getCourseDetail, getTextbookDetail } from './elt_api';
-import { submitDelay, pageNextDelay, SPEED_PROFILES, getSpeedProfile, allauto, user_config, updateUserConfig } from './config';
+import { submitDelay, pageNextDelay, ANSWER_MODES, SPEED_PROFILES, getSpeedProfile, allauto, user_config, updateUserConfig } from './config';
 import * as DOM from './topic_dom';
 import {
     isNewReaderPage,
@@ -13,14 +13,21 @@ import {
     findFirstUnfinishedCatalogNode,
     jumpToCatalogNode,
     doNewPage,
+    exportCourseQuestionBank,
     pokeActivity
 } from './new_solver';
+import {
+    getBookMeta,
+    loadBookBank,
+    getCachedBookBank,
+    importLocalBankJson
+} from './question_bank';
 import yun_css from './assets/yun.css.txt';
 
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.5.6');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.0');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -175,6 +182,9 @@ function setButtonsState({ isRunning, isBusy }) {
     const doOneBtn = document.getElementById('yun_doone');
     const saveBtn = document.getElementById('yun_save');
     const resetBtn = document.getElementById('yun_reset');
+    const exportBtn = document.getElementById('yun_bank_export');
+    const importBtn = document.getElementById('yun_bank_import');
+    const refreshBtn = document.getElementById('yun_bank_refresh');
     if (startBtn) {
         if (isRunning) {
             startBtn.textContent = '停止';
@@ -188,9 +198,13 @@ function setButtonsState({ isRunning, isBusy }) {
             startBtn.disabled = !!isBusy;
         }
     }
-    if (doOneBtn) doOneBtn.disabled = !!isRunning || !!isBusy;
-    if (saveBtn) saveBtn.disabled = !!isRunning || !!isBusy;
-    if (resetBtn) resetBtn.disabled = !!isRunning || !!isBusy;
+    const lockAction = !!isRunning || !!isBusy;
+    if (doOneBtn) doOneBtn.disabled = lockAction;
+    if (saveBtn) saveBtn.disabled = lockAction;
+    if (resetBtn) resetBtn.disabled = lockAction;
+    if (exportBtn) exportBtn.disabled = lockAction;
+    if (importBtn) importBtn.disabled = lockAction;
+    if (refreshBtn) refreshBtn.disabled = lockAction;
 }
 
 async function waitDelayWithCountdown(ms) {
@@ -486,6 +500,60 @@ async function runAutoLoop() {
 // 悬浮窗渲染与 SPA 路由感知
 // ===========================================
 let metaFetchingKey = '';
+let bankFetchingId = '';
+
+function setBankStatusText(text, isHit = false) {
+    const el = document.getElementById('yun_bank_status');
+    if (!el) return;
+    el.textContent = String(text || '');
+    el.classList.toggle('hit', !!isHit);
+}
+
+function renderBankStatusFromCache(bookId, bank) {
+    if (!bookId) {
+        setBankStatusText('进入课程后自动识别教程 ID', false);
+        return;
+    }
+    if (!bank) {
+        setBankStatusText(`教程 ${bookId} · 检测题库中...`, false);
+        return;
+    }
+    if (bank.source === 'merged') {
+        setBankStatusText(`教程 ${bookId} · 云端+本地 ${bank.count} 题`, true);
+    } else if (bank.source === 'local') {
+        setBankStatusText(`教程 ${bookId} · 本地题库 ${bank.count} 题`, true);
+    } else if (bank.source === 'remote') {
+        setBankStatusText(`教程 ${bookId} · 云端题库 ${bank.count} 题`, true);
+    } else {
+        setBankStatusText(`教程 ${bookId} · 暂无题库（自动回退试错）`, false);
+    }
+}
+
+async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
+    if (!route || route.readerType === 'textbook' || !courseDetail) return null;
+    const { bookId } = getBookMeta(courseDetail, route);
+    if (!bookId) return null;
+    if (!forceRemote) {
+        const cached = getCachedBookBank(bookId);
+        if (cached) {
+            renderBankStatusFromCache(bookId, cached);
+            return cached;
+        }
+        if (bankFetchingId === bookId) return null;
+    }
+    bankFetchingId = bookId;
+    renderBankStatusFromCache(bookId, null);
+    try {
+        const bank = await loadBookBank(bookId, { forceRemote });
+        renderBankStatusFromCache(bookId, bank);
+        return bank;
+    } catch {
+        setBankStatusText(`教程 ${bookId} · 题库拉取失败（自动试错）`, false);
+        return null;
+    } finally {
+        if (bankFetchingId === bookId) bankFetchingId = '';
+    }
+}
 
 function updateMetaDisplay(courseDetail) {
     const badge = document.getElementById('yun_mode_badge');
@@ -505,6 +573,11 @@ function updateMetaDisplay(courseDetail) {
                 if (metaFetchingKey === cacheKey) metaFetchingKey = '';
             });
         }
+        if (detail && route.readerType !== 'textbook') {
+            ensureBankStatusLoaded(detail, route, false);
+        } else if (route.readerType === 'textbook') {
+            setBankStatusText('教材阅读页不支持课程题库', false);
+        }
         const pageInfo = getPaginationInfo();
         const parts = [];
         if (detail?.learnMode === 2) parts.push('闯关模式');
@@ -518,6 +591,7 @@ function updateMetaDisplay(courseDetail) {
     } else {
         if (badge) badge.textContent = '待机';
         setMetaText('进入“课程学习”页后即可答题');
+        setBankStatusText('进入课程后自动识别教程 ID', false);
     }
 }
 
@@ -550,8 +624,18 @@ function updatePanelVisibility() {
     }
 }
 
+function updateAnswerModeUi(mode) {
+    const items = document.querySelectorAll('#yun_answer_mode_group .yun-speed-item');
+    items.forEach((label) => {
+        const input = label.querySelector('input[type="radio"]');
+        const active = input && input.value === mode;
+        if (input) input.checked = !!active;
+        label.classList.toggle('active', !!active);
+    });
+}
+
 function updateSpeedSelectionUi(mode) {
-    const items = document.querySelectorAll('.yun-speed-item');
+    const items = document.querySelectorAll('#yun_speed_group .yun-speed-item');
     items.forEach((label) => {
         const input = label.querySelector('input[type="radio"]');
         const active = input && input.value === mode;
@@ -581,6 +665,7 @@ async function initConfToUi() {
     setChecked('set_auto_record', user_config.autorecord);
     setChecked('set_manu', user_config.autostop);
     setChecked('set_redo', user_config.redo);
+    updateAnswerModeUi(user_config.answerMode);
     updateSpeedSelectionUi(user_config.speedMode);
     setVal('set_delay', user_config.delay);
     setVal('set_loop', user_config.loop);
@@ -595,6 +680,10 @@ function syncUiToConfig() {
     user_config.autorecord = !!document.getElementById('set_auto_record')?.checked;
     user_config.autostop = !!document.getElementById('set_manu')?.checked;
     user_config.redo = !!document.getElementById('set_redo')?.checked;
+    const checkedAnswerMode = document.querySelector('input[name="yun_answer_mode"]:checked')?.value;
+    if (checkedAnswerMode && ANSWER_MODES[checkedAnswerMode]) {
+        user_config.answerMode = checkedAnswerMode;
+    }
     const checkedSpeed = document.querySelector('input[name="yun_speed_mode"]:checked')?.value;
     if (checkedSpeed && SPEED_PROFILES[checkedSpeed]) {
         user_config.speedMode = checkedSpeed;
@@ -649,6 +738,28 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
+            </div>
+            <div class="yun-section-title">答题模式</div>
+            <div class="yun-speed-group" id="yun_answer_mode_group">
+                ${['bank', 'trial'].map((id) => {
+                    const m = ANSWER_MODES[id];
+                    return `
+                        <label class="yun-speed-item yun-answer-mode-item" data-mode="${m.id}">
+                            <input type="radio" name="yun_answer_mode" value="${m.id}">
+                            <span class="yun-speed-name">${m.label}</span>
+                            <span class="yun-speed-desc" title="${m.desc}">${m.desc}</span>
+                        </label>
+                    `;
+                }).join('')}
+            </div>
+            <div class="yun-bank-box">
+                <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程 ID</div>
+                <div class="yun-bank-actions">
+                    <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并下载 JSON">导出题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
+                    <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
+                </div>
             </div>
             <div class="yun-section-title">答题节奏</div>
             <div class="yun-speed-group" id="yun_speed_group">
@@ -718,6 +829,107 @@ function mountPanel() {
     });
     document.getElementById('yun_close').addEventListener('click', () => {
         panel.style.display = 'none';
+    });
+
+    // 答题模式切换（支持运行中实时生效）
+    document.querySelectorAll('input[name="yun_answer_mode"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+            const mode = radio.value;
+            if (!ANSWER_MODES[mode]) return;
+            user_config.answerMode = mode;
+            updateAnswerModeUi(mode);
+            if (!running) setMainStatus(`已切换为「${ANSWER_MODES[mode].label}」`);
+        });
+    });
+
+    // 题库工具：导出整书答案 / 本地导入 JSON / 刷新云端题库
+    document.getElementById('yun_bank_export').addEventListener('click', async () => {
+        if (busy) return;
+        busy = true;
+        running = true;
+        setButtonsState({ isRunning: true, isBusy: true });
+        try {
+            await exportCourseQuestionBank({
+                onMainStatus: setMainStatus,
+                onStepStatus: setStepStatus,
+                shouldStop
+            });
+        } catch (err) {
+            if (err?.message === 'STOPPED') {
+                setMainStatus('已手动停止导出');
+                setStepStatus('');
+            } else {
+                console.error('[QuestionBank] 导出失败:', err);
+                setMainStatus('导出题库失败（详见控制台）');
+                setStepStatus(err?.message || String(err));
+            }
+        } finally {
+            running = false;
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
+    });
+
+    const bankFileInput = document.getElementById('yun_bank_file');
+    document.getElementById('yun_bank_import').addEventListener('click', () => {
+        if (busy || !bankFileInput) return;
+        bankFileInput.value = '';
+        bankFileInput.click();
+    });
+    bankFileInput.addEventListener('change', async () => {
+        const file = bankFileInput.files?.[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const route = parseReaderRoute();
+            const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
+            const currentBookId = detail ? getBookMeta(detail, route).bookId : '';
+            const res = await importLocalBankJson(text, currentBookId);
+            if (res.matchesCurrentBook && detail && route) {
+                await ensureBankStatusLoaded(detail, route, false);
+            }
+            setMainStatus(`已导入本地题库：${res.totalCount} 题`);
+            setStepStatus(res.matchesCurrentBook
+                ? `教程 ${res.bookId} 已生效，可直接用题库模式答题`
+                : `已保存至教程 ${res.bookId}（与当前教程不同，切到对应课程生效）`);
+        } catch (err) {
+            console.error('[QuestionBank] 导入失败:', err);
+            setMainStatus('导入本地题库失败');
+            setStepStatus(err?.message || String(err));
+        }
+    });
+
+    document.getElementById('yun_bank_refresh').addEventListener('click', async () => {
+        if (busy) return;
+        const route = parseReaderRoute();
+        if (!route || route.readerType === 'textbook') {
+            setMainStatus('请先进入课程学习页面');
+            return;
+        }
+        busy = true;
+        setButtonsState({ isRunning: false, isBusy: true });
+        try {
+            setMainStatus('正在拉取云端题库...');
+            setStepStatus('连接 GitHub 题库镜像中...');
+            const detail = runtimeCache.courseDetailMap.get(String(route.bizId)) || await getCourseDetail(route.bizId);
+            const bank = await ensureBankStatusLoaded(detail, route, true);
+            if (bank && bank.count > 0) {
+                setMainStatus(`题库已就绪（共 ${bank.count} 题）`);
+                setStepStatus(bank.source === 'merged'
+                    ? `云端 ${bank.remoteCount} 题 + 本地 ${bank.localCount} 题`
+                    : (bank.source === 'remote' ? '来自云端 GitHub 题库' : '来自本地导入题库'));
+            } else {
+                const { bookId } = getBookMeta(detail, route);
+                setMainStatus('云端暂未收录本教程题库');
+                setStepStatus(`教程ID ${bookId} · 答题时将自动回退试错模式`);
+            }
+        } catch (err) {
+            setMainStatus('刷新云端题库失败');
+            setStepStatus(err?.message || String(err));
+        } finally {
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
     });
 
     // 速度档位切换（支持运行中实时生效，并同步推荐挂机时长）

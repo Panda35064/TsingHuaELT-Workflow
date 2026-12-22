@@ -7,7 +7,8 @@
 ```text
 src/
   wk_v2.js                    入口文件、原生悬浮面板、SPA 路由监听与循环调度
-  new_solver.js               新版 24 种题型求解器、媒体记录与翻页控制
+  new_solver.js               新版 24 种题型求解器、整书导出、媒体记录与翻页控制
+  question_bank.js            统一教程 ID 识别、GitHub 多源题库拉取、本地导入与指纹兜底匹配
   elt_api.js                  新版 API 客户端、冷却/限频重试与 Chivox 语音评测引擎
   hook.js                     被动 XHR / WebSocket 捕获与旧版兼容 Hook
   config.js                   默认配置、延时策略与旧版配置自动迁移
@@ -59,6 +60,12 @@ npm run build
 构建产物输出至 `dist/main.user.js` 与 `dist/main.meta.js`。
 
 ## 📋 更新记录
+
+### v0.6.0
+1. **新增「题库模式」与云端/本地题库系统**：
+   - 自动识别全站统一教程 ID（`courseDetail.parentId`），进入课程后自动按 `bookId` 联网拉取配套独立仓库 [TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 题库（支持 `gh-proxy → jsDelivr → GitHub Raw` 三源容灾与 12 小时本地缓存）。
+   - 默认启用 **题库模式（未命中自动回退试错）**：命中题库（主键 `questionId` + 内容指纹 `hash` 双保险）直接 1 次提交满分，省去试错请求、速度提升 3–4 倍；若该书暂无题库或个别题目未命中，自动无缝回退试错模式补答；口语题照常走免麦 Chivox。
+   - 面板新增「**导出题库**」（纯只读 GET 扫描整书已作答答案并下载 `<bookId>.json`，零 POST 不限频、不含课文原文与隐私）、「**导入JSON**」（本地导入后立即合并生效，优先级高于云端）与「**刷新云端**」工具栏，同时为悬浮窗内容区增加自适应滚动条防止小屏溢出。
 
 ### v0.5.6
 1. 优化免麦 Chivox 语音评测稳定性（针对多开浏览器并发与虚拟桌面挂机场景）：

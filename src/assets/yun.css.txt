@@ -30,6 +30,12 @@
     display: none;
 }
 
+.yunPanel .yun-body {
+    max-height: calc(100vh - 110px);
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
 .yunPanel .yun-header {
     display: flex;
     align-items: center;
@@ -190,6 +196,57 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.yunPanel .yun-bank-box {
+    margin: -2px 0 6px;
+    padding: 5px 7px;
+    border-radius: 6px;
+    background: #f8f7fc;
+    border: 1px dashed #d8d4eb;
+}
+
+.yunPanel .yun-bank-status {
+    font-size: 10.5px;
+    color: #6b7280;
+    margin-bottom: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.yunPanel .yun-bank-status.hit {
+    color: #5b21b6;
+    font-weight: 500;
+}
+
+.yunPanel .yun-bank-actions {
+    display: flex;
+    gap: 4px;
+}
+
+.yunPanel .yun-mini-btn {
+    flex: 1;
+    height: 22px;
+    padding: 0 4px;
+    border-radius: 5px;
+    border: 1px solid #d0d3e2;
+    background: #fff;
+    color: #374151;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.yunPanel .yun-mini-btn:hover:not(:disabled) {
+    border-color: #771cb5;
+    color: #771cb5;
+    background: #faf5ff;
+}
+
+.yunPanel .yun-mini-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 .yunPanel .yun-input-row {

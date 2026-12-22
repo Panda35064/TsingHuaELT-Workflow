@@ -63,6 +63,9 @@ module.exports = {
                         'eltfile.tsinghuaelt.com',
                         'cloud.chivox.com',
                         'open.izhixue.cn',
+                        'v4.gh-proxy.org',
+                        'cdn.jsdelivr.net',
+                        'raw.githubusercontent.com',
                         '*'
                     ]
                 };

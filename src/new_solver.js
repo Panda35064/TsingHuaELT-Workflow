@@ -12,6 +12,13 @@ import {
     startRechallenge,
     evaluateSpeech
 } from './elt_api';
+import {
+    getBookMeta,
+    computeQuestionHash,
+    loadBookBank,
+    lookupQuestionAnswer,
+    downloadJsonFile
+} from './question_bank';
 
 // 新版全部 24 种题型枚举（与站点 src-*.js 保持 1:1 一致）
 export const Q_TYPE = {
@@ -966,7 +973,7 @@ function mergeAnswerItems(targetMap, list) {
 }
 
 // 处理单个 Exercise 内容块
-async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, courseDetail, onMainStatus, onStepStatus, shouldStop }) {
+async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, courseDetail, questionBank = null, onMainStatus, onStepStatus, shouldStop }) {
     const apiOpts = { shouldStop, onStatus: onStepStatus };
     const echo = await getExerciseEcho(contentId, bizId, contentType, apiOpts);
     const questionVOList = echo?.questionVOList || [];
@@ -1037,6 +1044,18 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         return { status: 'done' };
     }
 
+    // 题库模式：优先查询云端 / 本地题库答案（命中则直接 1 次提交满分，未命中自动回退试错）
+    const nonOralLeaves = [...objectiveLeaves, ...subjectiveLeaves];
+    const bankAnswerMap = new Map();
+    if (user_config.answerMode === 'bank' && questionBank && questionBank.count > 0) {
+        for (const q of nonOralLeaves) {
+            const hit = lookupQuestionAnswer(questionBank, q);
+            if (hit && hit.answer) {
+                bankAnswerMap.set(Number(q.id), hit);
+            }
+        }
+    }
+
     // 确定试错上限
     const courseErrNum = Math.max(1, Number(courseDetail?.errorNumShow) || 1);
     const configuredLoop = Number(user_config.loop) || 0;
@@ -1057,9 +1076,39 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
     });
 
     let submittedThisRun = false;
+    let currentCount = Number(echo.answerCount) || 0;
+
+    // 题库全命中快速通道：零试错直接 1 次提交满分
+    if (nonOralLeaves.length > 0 && bankAnswerMap.size === nonOralLeaves.length) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        if (onStepStatus) onStepStatus('题库命中，正在 1 次提交满分...');
+        const bankItems = leaves.map((q) => {
+            const qid = Number(q.id);
+            if (ORAL_TYPES.has(q.type)) {
+                return { questionId: qid, userAnswer: oralAnswerCache.get(qid) || '' };
+            }
+            return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
+        });
+        const bankRes = await submitExerciseAnswer(
+            { bizId, contentType, catalogId, contentId, questionItemList: bankItems },
+            apiOpts
+        );
+        submittedThisRun = true;
+        currentCount += 1;
+        mergeAnswerItems(answerRecordMap, bankRes);
+
+        if (objectiveLeaves.length === 0 || isAllObjectiveCorrect()) {
+            await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
+            if (onStepStatus) onStepStatus('题库命中，1 次提交满分！');
+            return { status: 'done', usedBank: true, rightCount: objectiveLeaves.length, totalObjective: objectiveLeaves.length };
+        }
+        console.warn('[QuestionBank] 题库提交后存在未判对客观子题，自动回退试错补答...');
+        if (onStepStatus) onStepStatus('题库部分未判对，回退试错补答...');
+    } else if (user_config.answerMode === 'bank' && nonOralLeaves.length > 0 && bankAnswerMap.size === 0) {
+        if (onStepStatus) onStepStatus('题库未命中，自动回退试错...');
+    }
 
     // 试错循环（仅在开启自动试错且尚未拿到所有客观题标准答案时执行）
-    let currentCount = Number(echo.answerCount) || 0;
     if (objectiveLeaves.length > 0 && !hasAllObjectiveAnswers()) {
         const triesNeeded = user_config.autotryerr ? Math.max(1, maxTrials - currentCount) : 1;
         for (let t = 0; t < triesNeeded; t++) {
@@ -1079,6 +1128,10 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 }
                 if (rec?.answerStatus === 1 && (rec.overWriteUserAnswer || rec.userAnswer)) {
                     return { questionId: qid, userAnswer: rec.overWriteUserAnswer || rec.userAnswer };
+                }
+                // 部分命中题库的子题直接使用题库答案
+                if (!submittedThisRun && bankAnswerMap.has(qid)) {
+                    return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
                 }
                 return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + t) };
             });
@@ -1118,7 +1171,8 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             if (ORAL_TYPES.has(q.type)) return { questionId: qid, userAnswer: oralAnswerCache.get(qid) || '' };
             const rec = answerRecordMap.get(qid);
             const suggested = rec ? buildCorrectAnswer(q, rec.answer) : null;
-            return { questionId: qid, userAnswer: suggested || buildTrialAnswer(q, 0) };
+            const bankAns = bankAnswerMap.get(qid)?.answer || null;
+            return { questionId: qid, userAnswer: suggested || bankAns || buildTrialAnswer(q, 0) };
         });
         const res1 = await submitExerciseAnswer({ bizId, contentType, catalogId, contentId, questionItemList: firstItems }, apiOpts);
         mergeAnswerItems(answerRecordMap, res1);
@@ -1159,6 +1213,7 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             if (rec?.answerStatus === 1 && (rec.overWriteUserAnswer || rec.userAnswer)) {
                 return { questionId: qid, userAnswer: rec.overWriteUserAnswer || rec.userAnswer };
             }
+            if (bankAnswerMap.has(qid)) return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
             return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + 1) };
         });
 
@@ -1283,7 +1338,20 @@ export async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refres
         shouldStop
     });
 
-    // 2. 逐个处理页面上的全部习题块
+    // 2. 若开启题库模式，按统一教程 ID 加载题库（同一本书仅联网拉取一次并缓存）
+    let questionBank = null;
+    if (user_config.answerMode === 'bank' && readerType !== 'textbook') {
+        const { bookId } = getBookMeta(courseDetail, route);
+        if (bookId) {
+            try {
+                questionBank = await loadBookBank(bookId);
+            } catch (e) {
+                console.warn('[QuestionBank] 加载题库失败，将自动回退试错模式:', e);
+            }
+        }
+    }
+
+    // 3. 逐个处理页面上的全部习题块
     const exercises = contentList.filter((c) => c.type === CONTENT_TYPE_ENUM.Exercise);
     let doneCount = 0;
     let alreadyDoneCount = 0;
@@ -1299,6 +1367,7 @@ export async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refres
             catalogId,
             contentId: Number(ex.id),
             courseDetail,
+            questionBank,
             onMainStatus: (t) => onMainStatus && onMainStatus(`[${i + 1}/${exercises.length}] ${t}`),
             onStepStatus,
             shouldStop
@@ -1344,4 +1413,138 @@ export async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refres
     }
 
     return { ok: true, catalogId, doneCount, alreadyDoneCount, skippedCount, courseDetail };
+}
+
+// 导出整本书已获得的正确答案（纯只读 GET 遍历，零 POST 零风控，不含课文原文与个人隐私）
+export async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop } = {}) {
+    const route = parseReaderRoute();
+    if (!route || route.readerType === 'textbook') {
+        if (onMainStatus) onMainStatus('请先进入课程学习页面再导出题库');
+        return { ok: false, reason: 'not-course' };
+    }
+
+    const { bizId, contentType } = route;
+    const apiOpts = { shouldStop, onStatus: onStepStatus };
+    if (onMainStatus) onMainStatus('正在准备导出整书题库...');
+    if (onStepStatus) onStepStatus('读取课程信息与目录结构...');
+
+    const courseDetail = await getCourseDetail(bizId, apiOpts);
+    const { bookId, bookTitle, questionBankId } = getBookMeta(courseDetail, route);
+    if (!bookId) {
+        if (onMainStatus) onMainStatus('未识别到教程 ID，无法导出');
+        return { ok: false, reason: 'no-book-id' };
+    }
+
+    const tree = await getCatalogList(bizId, apiOpts);
+    const allPages = flattenCatalogPages(tree, courseDetail);
+    // 优先扫描带学习任务的章节页（跳过无任务的纯封面/静态页）
+    const studyPages = allPages.filter((p) => (
+        p.currentStudyItemNum === undefined || p.currentStudyItemNum === null || Number(p.currentStudyItemNum) > 0
+    ));
+    const targetPages = studyPages.length ? studyPages : allPages;
+
+    const rawQuestions = {};
+    let extractedCount = 0;
+    let unansweredCount = 0;
+    let oralSkipped = 0;
+
+    for (let i = 0; i < targetPages.length; i++) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        const page = targetPages[i];
+        if (onMainStatus) onMainStatus(`导出题库 (${i + 1}/${targetPages.length} 页)`);
+        if (onStepStatus) onStepStatus(`已提取 ${extractedCount} 题 · ${page.title || '#' + page.id}`);
+
+        let contents = [];
+        try {
+            contents = await getChapterContent(bizId, page.id, contentType, apiOpts);
+        } catch (e) {
+            if (e?.message === 'STOPPED') throw e;
+            console.warn(`[QuestionBank] 跳过章节 #${page.id}:`, e);
+            continue;
+        }
+
+        const exercises = contents.filter((c) => c.type === CONTENT_TYPE_ENUM.Exercise);
+        for (const ex of exercises) {
+            if (shouldStop && shouldStop()) throw new Error('STOPPED');
+            let echo;
+            try {
+                echo = await getExerciseEcho(Number(ex.id), bizId, contentType, apiOpts);
+            } catch (e) {
+                if (e?.message === 'STOPPED') throw e;
+                continue;
+            }
+            const leaves = flattenLeafQuestions(echo?.questionVOList || []);
+            const ansMap = new Map((echo?.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
+
+            for (const q of leaves) {
+                if (ORAL_TYPES.has(q.type)) {
+                    oralSkipped += 1;
+                    continue;
+                }
+                const rec = ansMap.get(Number(q.id));
+                let correctStr = rec ? buildCorrectAnswer(q, rec.answer) : null;
+                // 若一次作答即 100% 判对但后端未回填 answer 字段，回退取已判对的 userAnswer
+                if (!correctStr && q.obSub !== 'sub' && rec?.answerStatus === 1) {
+                    const verifiedUserAns = rec.overWriteUserAnswer || rec.userAnswer || '';
+                    if (verifiedUserAns) correctStr = String(verifiedUserAns);
+                }
+                if (!correctStr) {
+                    unansweredCount += 1;
+                    continue;
+                }
+
+                let storedAnswer = correctStr;
+                if (typeof correctStr === 'string' && (correctStr.startsWith('[') || correctStr.startsWith('{'))) {
+                    const parsed = safeJsonParse(correctStr, null);
+                    if (parsed !== null) storedAnswer = parsed;
+                }
+
+                const qidKey = String(q.id);
+                if (!rawQuestions[qidKey]) extractedCount += 1;
+                rawQuestions[qidKey] = {
+                    type: q.type,
+                    answer: storedAnswer,
+                    hash: computeQuestionHash(q)
+                };
+            }
+        }
+
+        if (i < targetPages.length - 1) await sleep(80);
+    }
+
+    if (extractedCount === 0) {
+        if (onMainStatus) onMainStatus('未提取到任何标准答案');
+        if (onStepStatus) onStepStatus('请先刷完部分章节获取标准答案后再导出');
+        return { ok: false, reason: 'empty', bookId, bookTitle, extractedCount: 0, unansweredCount, oralSkipped };
+    }
+
+    const sortedQuestions = Object.fromEntries(
+        Object.entries(rawQuestions).sort((a, b) => Number(a[0]) - Number(b[0]))
+    );
+
+    const exportObj = {
+        schemaVersion: 1,
+        bookId,
+        bookTitle,
+        questionBankId,
+        updatedAt: new Date().toISOString().slice(0, 10),
+        questionCount: Object.keys(sortedQuestions).length,
+        questions: sortedQuestions
+    };
+
+    const filename = `${bookId}.json`;
+    downloadJsonFile(filename, exportObj);
+    console.log(`[QuestionBank] 导出完成: ${filename} (${exportObj.questionCount} 题, 未作答跳过 ${unansweredCount}, 口语跳过 ${oralSkipped})`);
+    if (onMainStatus) onMainStatus(`已导出 ${exportObj.questionCount} 题 (${filename})`);
+    if (onStepStatus) onStepStatus(`跳过无答案 ${unansweredCount} 题 · 口语 ${oralSkipped} 题`);
+
+    return {
+        ok: true,
+        filename,
+        bookId,
+        bookTitle,
+        questionCount: exportObj.questionCount,
+        unansweredCount,
+        oralSkipped
+    };
 }

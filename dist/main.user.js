@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.5.6
+// @version     0.6.0
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -28,6 +28,9 @@
 // @connect     eltfile.tsinghuaelt.com
 // @connect     cloud.chivox.com
 // @connect     open.izhixue.cn
+// @connect     v4.gh-proxy.org
+// @connect     cdn.jsdelivr.net
+// @connect     raw.githubusercontent.com
 // @connect     *
 // ==/UserScript==
 
@@ -221,6 +224,20 @@ function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
     return Math.floor(Math.random() * (MAX - MIN) + MIN);
 }
 
+// 两档答题模式（默认 bank 题库优先，未命中自动回退试错）
+const ANSWER_MODES = {
+    bank: {
+        id: 'bank',
+        label: '题库模式',
+        desc: '查云端/本地题库1次满分，未命中自动试错'
+    },
+    trial: {
+        id: 'trial',
+        label: '试错模式',
+        desc: '按课程显答次数自动试错拿标准答案'
+    }
+};
+
 // 三档答题节奏配置（默认 balanced 甜品均衡档）
 const SPEED_PROFILES = {
     fast: {
@@ -275,6 +292,7 @@ const DEFAULT_CONFIG = {
     autostop: false,
     autorecord: true,
     redo: false,
+    answerMode: 'bank',
     speedMode: 'balanced',
     delay: SPEED_PROFILES.balanced.defaultDelay,
     loop: 0 // 0 表示自动按课程 errorNumShow 试错
@@ -307,6 +325,9 @@ function updateUserConfig(saved) {
             }
             user_config._v5Migrated = true;
         }
+    }
+    if (!ANSWER_MODES[user_config.answerMode]) {
+        user_config.answerMode = DEFAULT_CONFIG.answerMode;
     }
     if (!SPEED_PROFILES[user_config.speedMode]) {
         user_config.speedMode = DEFAULT_CONFIG.speedMode;
@@ -1885,7 +1906,437 @@ let setStatus = async (t)=> {
     const el = document.getElementById('dom_status');
     if (el) el.textContent = '' + t;
 };
+;// CONCATENATED MODULE: ./src/question_bank.js
+
+
+const BANK_REPO = 'Panda35064/TsingHuaELT-QuestionBank';
+const REMOTE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;   // 云端题库本地缓存 12 小时
+const REMOTE_404_TTL_MS = 60 * 60 * 1000;          // 未收录教程负缓存 1 小时（可手动点刷新跳过）
+
+const memoryBankCache = new Map(); // bookId -> compiled bank
+
+async function gmGet(key, defVal = null) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.getValue === 'function') {
+            return await GM.getValue(key, defVal);
+        }
+        if (typeof GM_getValue === 'function') {
+            return GM_getValue(key, defVal);
+        }
+    } catch {}
+    return defVal;
+}
+
+async function gmSet(key, val) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.setValue === 'function') {
+            return await GM.setValue(key, val);
+        }
+        if (typeof GM_setValue === 'function') {
+            return GM_setValue(key, val);
+        }
+    } catch {}
+}
+
+async function gmDelete(key) {
+    try {
+        if (typeof GM !== 'undefined' && typeof GM.deleteValue === 'function') {
+            return await GM.deleteValue(key);
+        }
+        if (typeof GM_deleteValue === 'function') {
+            return GM_deleteValue(key);
+        }
+    } catch {}
+}
+
+// 从课程详情提取全站统一的教程标识（班级课程统一指向 parentId，公共标准课指向自身 id）
+function getBookMeta(courseDetail, route = null) {
+    const parentId = courseDetail?.parentId !== undefined && courseDetail?.parentId !== null
+        ? String(courseDetail.parentId).trim()
+        : '';
+    const selfId = courseDetail?.id !== undefined && courseDetail?.id !== null
+        ? String(courseDetail.id).trim()
+        : (route?.bizId ? String(route.bizId).trim() : '');
+    const bookId = (parentId && parentId !== '0') ? parentId : selfId;
+    const bookTitle = String(
+        courseDetail?.parentTitle || courseDetail?.title || courseDetail?.name || ''
+    ).trim();
+    const questionBankId = Number(courseDetail?.questionBankId) || 0;
+    return { bookId, bookTitle, questionBankId };
+}
+
+function normalizeTextForHash(text) {
+    return stripHtml(String(text || ''))
+        .toLowerCase()
+        .replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+// 轻量无依赖 FNV-1a 32 位哈希（8 位小写十六进制）
+function fnv1aHex(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+// 计算题目内容指纹（用于在跨班修改/克隆导致 questionId 变更时兜底匹配）
+function computeQuestionHash(q) {
+    if (!q) return '';
+    const parts = [String(q.type || '')];
+    const stem = normalizeTextForHash(q.stemNoLabel || q.stem || '');
+    if (stem) parts.push(stem);
+    const inst = normalizeTextForHash(q.instructionNoLabel || q.instruction || '');
+    if (!stem && inst) parts.push(inst);
+
+    const ext = safeJsonParse(q.extension, q.extension);
+    if (Array.isArray(ext)) {
+        const vals = ext.map((x) => normalizeTextForHash(x?.val || x?.text || '')).filter(Boolean);
+        if (vals.length) parts.push(vals.join('|'));
+    } else if (ext && typeof ext === 'object') {
+        if (Array.isArray(ext.dialog)) {
+            parts.push(ext.dialog.map((d) => normalizeTextForHash(d?.text || '')).filter(Boolean).join('|'));
+        }
+        if (Array.isArray(ext.topic)) {
+            parts.push(ext.topic.map((t) => normalizeTextForHash(t?.text || '')).filter(Boolean).join('|'));
+        }
+        if (Array.isArray(ext.option)) {
+            parts.push(ext.option.map((o) => normalizeTextForHash(o?.val || o?.text || '')).filter(Boolean).join('|'));
+        }
+        if (Array.isArray(ext.drag)) {
+            parts.push(ext.drag.map((d) => normalizeTextForHash(d?.text || '')).filter(Boolean).join('|'));
+        }
+    }
+    return fnv1aHex(parts.join('::'));
+}
+
+function getMirrorUrls(bookId) {
+    const rel = `banks/${encodeURIComponent(bookId)}.json`;
+    return [
+        {
+            name: 'gh-proxy',
+            url: `https://v4.gh-proxy.org/https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+        },
+        {
+            name: 'jsdelivr',
+            url: `https://cdn.jsdelivr.net/gh/${BANK_REPO}@main/${rel}`
+        },
+        {
+            name: 'github-raw',
+            url: `https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+        }
+    ];
+}
+
+function fetchJsonUrl(url, timeoutMs = 10000) {
+    if (typeof GM_xmlhttpRequest === 'function') {
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url,
+                timeout: timeoutMs,
+                headers: { Accept: 'application/json' },
+                onload: (res) => {
+                    if (res.status === 200) {
+                        try {
+                            resolve({ status: 200, data: JSON.parse(res.responseText) });
+                        } catch (err) {
+                            reject(new Error(`JSON 解析失败: ${err.message}`));
+                        }
+                    } else {
+                        resolve({ status: res.status || 0, data: null });
+                    }
+                },
+                onerror: () => reject(new Error('网络错误')),
+                ontimeout: () => reject(new Error('请求超时'))
+            });
+        });
+    }
+    return fetch(url).then(async (r) => {
+        if (r.status === 200) return { status: 200, data: await r.json() };
+        return { status: r.status, data: null };
+    });
+}
+
+async function fetchRemoteBankJson(bookId) {
+    const mirrors = getMirrorUrls(bookId);
+    let notFoundCount = 0;
+    let lastError = '';
+
+    for (const m of mirrors) {
+        try {
+            const res = await fetchJsonUrl(m.url, 10000);
+            if (res.status === 200 && res.data && typeof res.data.questions === 'object') {
+                console.log(`[QuestionBank] 云端题库拉取成功 (${m.name}): bookId=${bookId}, count=${Object.keys(res.data.questions).length}`);
+                return { ok: true, data: res.data, mirror: m.name };
+            }
+            if (res.status === 404) {
+                notFoundCount += 1;
+                // 连续两个源确认 404 即可判定仓库尚未收录该教程，避免白等第三个源
+                if (notFoundCount >= 2) {
+                    return { ok: false, notFound: true };
+                }
+            } else {
+                lastError = `${m.name} HTTP ${res.status}`;
+            }
+        } catch (err) {
+            lastError = `${m.name} ${err?.message || err}`;
+        }
+    }
+    return {
+        ok: false,
+        notFound: notFoundCount > 0 && notFoundCount === mirrors.length,
+        error: lastError || '云端题库拉取失败'
+    };
+}
+
+function compileBank(bookId, remoteData, localData) {
+    const byId = new Map();
+    const byHash = new Map();
+    const putEntry = (qid, entry, origin) => {
+        if (!entry || entry.answer === undefined || entry.answer === null || entry.answer === '') return;
+        const normalized = {
+            type: entry.type || '',
+            answer: entry.answer,
+            hash: entry.hash || '',
+            origin
+        };
+        byId.set(String(qid), normalized);
+        if (normalized.hash && !byHash.has(normalized.hash)) {
+            byHash.set(normalized.hash, normalized);
+        }
+    };
+
+    const hasRemote = !!(remoteData && typeof remoteData.questions === 'object' && Object.keys(remoteData.questions).length > 0);
+    const hasLocal = !!(localData && typeof localData.questions === 'object' && Object.keys(localData.questions).length > 0);
+
+    if (hasRemote) {
+        for (const [qid, entry] of Object.entries(remoteData.questions)) {
+            putEntry(qid, entry, 'remote');
+        }
+    }
+    // 本地导入的题库优先级更高（覆盖同题或补充新题）
+    if (hasLocal) {
+        for (const [qid, entry] of Object.entries(localData.questions)) {
+            putEntry(qid, entry, 'local');
+        }
+    }
+
+    let source = 'none';
+    if (hasLocal && hasRemote) source = 'merged';
+    else if (hasLocal) source = 'local';
+    else if (hasRemote) source = 'remote';
+
+    return {
+        bookId: String(bookId),
+        bookTitle: localData?.bookTitle || remoteData?.bookTitle || '',
+        source,
+        count: byId.size,
+        remoteCount: hasRemote ? Object.keys(remoteData.questions).length : 0,
+        localCount: hasLocal ? Object.keys(localData.questions).length : 0,
+        byId,
+        byHash
+    };
+}
+
+// 加载指定教程的题库（自动合并本地导入 + 云端 GitHub 缓存/拉取）
+async function loadBookBank(bookId, { forceRemote = false } = {}) {
+    const id = String(bookId || '').trim();
+    if (!id) {
+        return compileBank('', null, null);
+    }
+
+    if (!forceRemote && memoryBankCache.has(id)) {
+        return memoryBankCache.get(id);
+    }
+
+    const localData = await gmGet(`bank_local_${id}`, null);
+    const cachedRemote = await gmGet(`bank_remote_${id}`, null);
+    let remoteData = null;
+
+    const now = Date.now();
+    const cacheValid = !forceRemote && cachedRemote && (
+        (cachedRemote.data && (now - Number(cachedRemote.fetchedAt || 0)) < REMOTE_CACHE_TTL_MS) ||
+        (cachedRemote.notFound && (now - Number(cachedRemote.fetchedAt || 0)) < REMOTE_404_TTL_MS)
+    );
+
+    if (cacheValid) {
+        remoteData = cachedRemote.data || null;
+    } else {
+        const fetched = await fetchRemoteBankJson(id);
+        if (fetched.ok && fetched.data) {
+            remoteData = fetched.data;
+            await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: false, data: fetched.data });
+        } else if (fetched.notFound) {
+            remoteData = null;
+            await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: true, data: null });
+        } else if (cachedRemote?.data) {
+            // 网络波动时降级复用旧云端缓存
+            remoteData = cachedRemote.data;
+        }
+    }
+
+    const compiled = compileBank(id, remoteData, localData);
+    memoryBankCache.set(id, compiled);
+    return compiled;
+}
+
+function getCachedBookBank(bookId) {
+    return memoryBankCache.get(String(bookId || '').trim()) || null;
+}
+
+function invalidateBookBankMemory(bookId) {
+    if (bookId) memoryBankCache.delete(String(bookId).trim());
+    else memoryBankCache.clear();
+}
+
+function serializeBankAnswer(ans) {
+    if (ans === undefined || ans === null) return null;
+    if (typeof ans === 'string') return ans || null;
+    return JSON.stringify(ans);
+}
+
+// 验证仅靠内容 Hash 命中时的 idx 兼容性，防止克隆题更换选项 ID 后误交
+function isAnswerCompatibleWithQuestion(q, ans) {
+    const ext = safeJsonParse(q.extension, q.extension);
+    switch (q.type) {
+        case 'choice_single': {
+            if (typeof ans !== 'string' || !Array.isArray(ext)) return false;
+            return ext.some((o) => String(o.idx) === ans);
+        }
+        case 'choice_multiple': {
+            const arr = Array.isArray(ans) ? ans : safeJsonParse(ans, null);
+            if (!Array.isArray(arr) || !arr.length || !Array.isArray(ext)) return false;
+            const validIds = new Set(ext.map((o) => String(o.idx)));
+            return arr.every((id) => validIds.has(String(id)));
+        }
+        case 'judge_basic':
+            return ans === '0' || ans === '1';
+        case 'essay_writing':
+        case 'essay_translate':
+        case 'essay_questions_answers': {
+            const obj = typeof ans === 'object' ? ans : safeJsonParse(ans, null);
+            return !!(obj && typeof obj.answer === 'string' && obj.answer.trim());
+        }
+        default: {
+            // 其他结构化题型（填空/下拉/拖拽/改错）只在 idx 与当前题完全匹配时才接受 Hash 兜底
+            const arr = Array.isArray(ans) ? ans : safeJsonParse(ans, null);
+            if (!Array.isArray(arr) || !arr.length) return false;
+            const rawStr = JSON.stringify({ stem: q.stem || '', ext: q.extension || '' });
+            return arr.every((item) => item && item.idx && rawStr.includes(String(item.idx)));
+        }
+    }
+}
+
+// 查询单道叶子题在题库中的可直接提交答案字符串（null 表示未命中）
+function lookupQuestionAnswer(bank, q) {
+    if (!bank || !bank.count || !q) return null;
+
+    // 1. 主键：questionId 精确命中
+    const byId = bank.byId.get(String(q.id));
+    if (byId && (!byId.type || byId.type === q.type)) {
+        const serialized = serializeBankAnswer(byId.answer);
+        if (serialized) return { answer: serialized, matchBy: 'id', origin: byId.origin };
+    }
+
+    // 2. 兜底：题干与选项内容指纹匹配（严格校验 idx 兼容性）
+    const hash = computeQuestionHash(q);
+    if (hash) {
+        const byHash = bank.byHash.get(hash);
+        if (byHash && byHash.type === q.type && isAnswerCompatibleWithQuestion(q, byHash.answer)) {
+            const serialized = serializeBankAnswer(byHash.answer);
+            if (serialized) return { answer: serialized, matchBy: 'hash', origin: byHash.origin };
+        }
+    }
+
+    return null;
+}
+
+// 导入本地 JSON 题库文件（自动合并到对应 bookId 的本地存储中，立即可用）
+async function importLocalBankJson(jsonText, currentBookId = '') {
+    let parsed;
+    try {
+        parsed = JSON.parse(String(jsonText || ''));
+    } catch (err) {
+        throw new Error(`JSON 格式错误: ${err.message}`);
+    }
+
+    const bookId = String(parsed?.bookId || '').trim();
+    if (!bookId) throw new Error('题库文件缺少有效的 bookId 字段');
+    if (!parsed?.questions || typeof parsed.questions !== 'object' || Array.isArray(parsed.questions)) {
+        throw new Error('题库文件缺少有效的 questions 对象');
+    }
+
+    const existing = await gmGet(`bank_local_${bookId}`, null);
+    const mergedQuestions = { ...(existing?.questions || {}) };
+    let importedCount = 0;
+    let addedCount = 0;
+
+    for (const [qid, entry] of Object.entries(parsed.questions)) {
+        if (!entry || entry.answer === undefined || entry.answer === null || entry.answer === '') continue;
+        if (!mergedQuestions[qid]) addedCount += 1;
+        mergedQuestions[qid] = {
+            type: entry.type || '',
+            answer: entry.answer,
+            ...(entry.hash ? { hash: entry.hash } : {})
+        };
+        importedCount += 1;
+    }
+
+    if (importedCount === 0) {
+        throw new Error('该题库文件中没有可用的答案条目');
+    }
+
+    const saved = {
+        schemaVersion: 1,
+        bookId,
+        bookTitle: String(parsed.bookTitle || existing?.bookTitle || '').trim(),
+        questionBankId: Number(parsed.questionBankId || existing?.questionBankId) || 0,
+        updatedAt: new Date().toISOString().slice(0, 10),
+        questionCount: Object.keys(mergedQuestions).length,
+        questions: mergedQuestions
+    };
+
+    await gmSet(`bank_local_${bookId}`, saved);
+    memoryBankCache.delete(bookId);
+
+    return {
+        ok: true,
+        bookId,
+        bookTitle: saved.bookTitle,
+        importedCount,
+        addedCount,
+        totalCount: saved.questionCount,
+        matchesCurrentBook: !currentBookId || String(currentBookId) === bookId
+    };
+}
+
+async function clearLocalBank(bookId) {
+    const id = String(bookId || '').trim();
+    if (!id) return;
+    await gmDelete(`bank_local_${id}`);
+    memoryBankCache.delete(id);
+}
+
+// 触发浏览器下载 JSON 文件
+function downloadJsonFile(filename, dataObj) {
+    const text = JSON.stringify(dataObj, null, 2) + '\n';
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+        try { document.body.removeChild(a); } catch {}
+        URL.revokeObjectURL(url);
+    }, 1000);
+}
+
 ;// CONCATENATED MODULE: ./src/new_solver.js
+
 
 
 
@@ -2843,7 +3294,7 @@ function mergeAnswerItems(targetMap, list) {
 }
 
 // 处理单个 Exercise 内容块
-async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, courseDetail, onMainStatus, onStepStatus, shouldStop }) {
+async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, courseDetail, questionBank = null, onMainStatus, onStepStatus, shouldStop }) {
     const apiOpts = { shouldStop, onStatus: onStepStatus };
     const echo = await getExerciseEcho(contentId, bizId, contentType, apiOpts);
     const questionVOList = echo?.questionVOList || [];
@@ -2914,6 +3365,18 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         return { status: 'done' };
     }
 
+    // 题库模式：优先查询云端 / 本地题库答案（命中则直接 1 次提交满分，未命中自动回退试错）
+    const nonOralLeaves = [...objectiveLeaves, ...subjectiveLeaves];
+    const bankAnswerMap = new Map();
+    if (user_config.answerMode === 'bank' && questionBank && questionBank.count > 0) {
+        for (const q of nonOralLeaves) {
+            const hit = lookupQuestionAnswer(questionBank, q);
+            if (hit && hit.answer) {
+                bankAnswerMap.set(Number(q.id), hit);
+            }
+        }
+    }
+
     // 确定试错上限
     const courseErrNum = Math.max(1, Number(courseDetail?.errorNumShow) || 1);
     const configuredLoop = Number(user_config.loop) || 0;
@@ -2934,9 +3397,39 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
     });
 
     let submittedThisRun = false;
+    let currentCount = Number(echo.answerCount) || 0;
+
+    // 题库全命中快速通道：零试错直接 1 次提交满分
+    if (nonOralLeaves.length > 0 && bankAnswerMap.size === nonOralLeaves.length) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        if (onStepStatus) onStepStatus('题库命中，正在 1 次提交满分...');
+        const bankItems = leaves.map((q) => {
+            const qid = Number(q.id);
+            if (ORAL_TYPES.has(q.type)) {
+                return { questionId: qid, userAnswer: oralAnswerCache.get(qid) || '' };
+            }
+            return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
+        });
+        const bankRes = await submitExerciseAnswer(
+            { bizId, contentType, catalogId, contentId, questionItemList: bankItems },
+            apiOpts
+        );
+        submittedThisRun = true;
+        currentCount += 1;
+        mergeAnswerItems(answerRecordMap, bankRes);
+
+        if (objectiveLeaves.length === 0 || isAllObjectiveCorrect()) {
+            await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
+            if (onStepStatus) onStepStatus('题库命中，1 次提交满分！');
+            return { status: 'done', usedBank: true, rightCount: objectiveLeaves.length, totalObjective: objectiveLeaves.length };
+        }
+        console.warn('[QuestionBank] 题库提交后存在未判对客观子题，自动回退试错补答...');
+        if (onStepStatus) onStepStatus('题库部分未判对，回退试错补答...');
+    } else if (user_config.answerMode === 'bank' && nonOralLeaves.length > 0 && bankAnswerMap.size === 0) {
+        if (onStepStatus) onStepStatus('题库未命中，自动回退试错...');
+    }
 
     // 试错循环（仅在开启自动试错且尚未拿到所有客观题标准答案时执行）
-    let currentCount = Number(echo.answerCount) || 0;
     if (objectiveLeaves.length > 0 && !hasAllObjectiveAnswers()) {
         const triesNeeded = user_config.autotryerr ? Math.max(1, maxTrials - currentCount) : 1;
         for (let t = 0; t < triesNeeded; t++) {
@@ -2956,6 +3449,10 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 }
                 if (rec?.answerStatus === 1 && (rec.overWriteUserAnswer || rec.userAnswer)) {
                     return { questionId: qid, userAnswer: rec.overWriteUserAnswer || rec.userAnswer };
+                }
+                // 部分命中题库的子题直接使用题库答案
+                if (!submittedThisRun && bankAnswerMap.has(qid)) {
+                    return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
                 }
                 return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + t) };
             });
@@ -2995,7 +3492,8 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             if (ORAL_TYPES.has(q.type)) return { questionId: qid, userAnswer: oralAnswerCache.get(qid) || '' };
             const rec = answerRecordMap.get(qid);
             const suggested = rec ? buildCorrectAnswer(q, rec.answer) : null;
-            return { questionId: qid, userAnswer: suggested || buildTrialAnswer(q, 0) };
+            const bankAns = bankAnswerMap.get(qid)?.answer || null;
+            return { questionId: qid, userAnswer: suggested || bankAns || buildTrialAnswer(q, 0) };
         });
         const res1 = await submitExerciseAnswer({ bizId, contentType, catalogId, contentId, questionItemList: firstItems }, apiOpts);
         mergeAnswerItems(answerRecordMap, res1);
@@ -3036,6 +3534,7 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             if (rec?.answerStatus === 1 && (rec.overWriteUserAnswer || rec.userAnswer)) {
                 return { questionId: qid, userAnswer: rec.overWriteUserAnswer || rec.userAnswer };
             }
+            if (bankAnswerMap.has(qid)) return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
             return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + 1) };
         });
 
@@ -3160,7 +3659,20 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
         shouldStop
     });
 
-    // 2. 逐个处理页面上的全部习题块
+    // 2. 若开启题库模式，按统一教程 ID 加载题库（同一本书仅联网拉取一次并缓存）
+    let questionBank = null;
+    if (user_config.answerMode === 'bank' && readerType !== 'textbook') {
+        const { bookId } = getBookMeta(courseDetail, route);
+        if (bookId) {
+            try {
+                questionBank = await loadBookBank(bookId);
+            } catch (e) {
+                console.warn('[QuestionBank] 加载题库失败，将自动回退试错模式:', e);
+            }
+        }
+    }
+
+    // 3. 逐个处理页面上的全部习题块
     const exercises = contentList.filter((c) => c.type === CONTENT_TYPE_ENUM.Exercise);
     let doneCount = 0;
     let alreadyDoneCount = 0;
@@ -3176,6 +3688,7 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
             catalogId,
             contentId: Number(ex.id),
             courseDetail,
+            questionBank,
             onMainStatus: (t) => onMainStatus && onMainStatus(`[${i + 1}/${exercises.length}] ${t}`),
             onStepStatus,
             shouldStop
@@ -3223,9 +3736,144 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
     return { ok: true, catalogId, doneCount, alreadyDoneCount, skippedCount, courseDetail };
 }
 
+// 导出整本书已获得的正确答案（纯只读 GET 遍历，零 POST 零风控，不含课文原文与个人隐私）
+async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop } = {}) {
+    const route = parseReaderRoute();
+    if (!route || route.readerType === 'textbook') {
+        if (onMainStatus) onMainStatus('请先进入课程学习页面再导出题库');
+        return { ok: false, reason: 'not-course' };
+    }
+
+    const { bizId, contentType } = route;
+    const apiOpts = { shouldStop, onStatus: onStepStatus };
+    if (onMainStatus) onMainStatus('正在准备导出整书题库...');
+    if (onStepStatus) onStepStatus('读取课程信息与目录结构...');
+
+    const courseDetail = await getCourseDetail(bizId, apiOpts);
+    const { bookId, bookTitle, questionBankId } = getBookMeta(courseDetail, route);
+    if (!bookId) {
+        if (onMainStatus) onMainStatus('未识别到教程 ID，无法导出');
+        return { ok: false, reason: 'no-book-id' };
+    }
+
+    const tree = await getCatalogList(bizId, apiOpts);
+    const allPages = flattenCatalogPages(tree, courseDetail);
+    // 优先扫描带学习任务的章节页（跳过无任务的纯封面/静态页）
+    const studyPages = allPages.filter((p) => (
+        p.currentStudyItemNum === undefined || p.currentStudyItemNum === null || Number(p.currentStudyItemNum) > 0
+    ));
+    const targetPages = studyPages.length ? studyPages : allPages;
+
+    const rawQuestions = {};
+    let extractedCount = 0;
+    let unansweredCount = 0;
+    let oralSkipped = 0;
+
+    for (let i = 0; i < targetPages.length; i++) {
+        if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        const page = targetPages[i];
+        if (onMainStatus) onMainStatus(`导出题库 (${i + 1}/${targetPages.length} 页)`);
+        if (onStepStatus) onStepStatus(`已提取 ${extractedCount} 题 · ${page.title || '#' + page.id}`);
+
+        let contents = [];
+        try {
+            contents = await getChapterContent(bizId, page.id, contentType, apiOpts);
+        } catch (e) {
+            if (e?.message === 'STOPPED') throw e;
+            console.warn(`[QuestionBank] 跳过章节 #${page.id}:`, e);
+            continue;
+        }
+
+        const exercises = contents.filter((c) => c.type === CONTENT_TYPE_ENUM.Exercise);
+        for (const ex of exercises) {
+            if (shouldStop && shouldStop()) throw new Error('STOPPED');
+            let echo;
+            try {
+                echo = await getExerciseEcho(Number(ex.id), bizId, contentType, apiOpts);
+            } catch (e) {
+                if (e?.message === 'STOPPED') throw e;
+                continue;
+            }
+            const leaves = flattenLeafQuestions(echo?.questionVOList || []);
+            const ansMap = new Map((echo?.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
+
+            for (const q of leaves) {
+                if (ORAL_TYPES.has(q.type)) {
+                    oralSkipped += 1;
+                    continue;
+                }
+                const rec = ansMap.get(Number(q.id));
+                let correctStr = rec ? buildCorrectAnswer(q, rec.answer) : null;
+                // 若一次作答即 100% 判对但后端未回填 answer 字段，回退取已判对的 userAnswer
+                if (!correctStr && q.obSub !== 'sub' && rec?.answerStatus === 1) {
+                    const verifiedUserAns = rec.overWriteUserAnswer || rec.userAnswer || '';
+                    if (verifiedUserAns) correctStr = String(verifiedUserAns);
+                }
+                if (!correctStr) {
+                    unansweredCount += 1;
+                    continue;
+                }
+
+                let storedAnswer = correctStr;
+                if (typeof correctStr === 'string' && (correctStr.startsWith('[') || correctStr.startsWith('{'))) {
+                    const parsed = safeJsonParse(correctStr, null);
+                    if (parsed !== null) storedAnswer = parsed;
+                }
+
+                const qidKey = String(q.id);
+                if (!rawQuestions[qidKey]) extractedCount += 1;
+                rawQuestions[qidKey] = {
+                    type: q.type,
+                    answer: storedAnswer,
+                    hash: computeQuestionHash(q)
+                };
+            }
+        }
+
+        if (i < targetPages.length - 1) await sleep(80);
+    }
+
+    if (extractedCount === 0) {
+        if (onMainStatus) onMainStatus('未提取到任何标准答案');
+        if (onStepStatus) onStepStatus('请先刷完部分章节获取标准答案后再导出');
+        return { ok: false, reason: 'empty', bookId, bookTitle, extractedCount: 0, unansweredCount, oralSkipped };
+    }
+
+    const sortedQuestions = Object.fromEntries(
+        Object.entries(rawQuestions).sort((a, b) => Number(a[0]) - Number(b[0]))
+    );
+
+    const exportObj = {
+        schemaVersion: 1,
+        bookId,
+        bookTitle,
+        questionBankId,
+        updatedAt: new Date().toISOString().slice(0, 10),
+        questionCount: Object.keys(sortedQuestions).length,
+        questions: sortedQuestions
+    };
+
+    const filename = `${bookId}.json`;
+    downloadJsonFile(filename, exportObj);
+    console.log(`[QuestionBank] 导出完成: ${filename} (${exportObj.questionCount} 题, 未作答跳过 ${unansweredCount}, 口语跳过 ${oralSkipped})`);
+    if (onMainStatus) onMainStatus(`已导出 ${exportObj.questionCount} 题 (${filename})`);
+    if (onStepStatus) onStepStatus(`跳过无答案 ${unansweredCount} 题 · 口语 ${oralSkipped} 题`);
+
+    return {
+        ok: true,
+        filename,
+        bookId,
+        bookTitle,
+        questionCount: exportObj.questionCount,
+        unansweredCount,
+        oralSkipped
+    };
+}
+
 ;// CONCATENATED MODULE: ./src/assets/yun.css.txt
-const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
+const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-body {\n    max-height: calc(100vh - 110px);\n    overflow-y: auto;\n    padding-right: 2px;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-bank-box {\n    margin: -2px 0 6px;\n    padding: 5px 7px;\n    border-radius: 6px;\n    background: #f8f7fc;\n    border: 1px dashed #d8d4eb;\n}\n\n.yunPanel .yun-bank-status {\n    font-size: 10.5px;\n    color: #6b7280;\n    margin-bottom: 5px;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-bank-status.hit {\n    color: #5b21b6;\n    font-weight: 500;\n}\n\n.yunPanel .yun-bank-actions {\n    display: flex;\n    gap: 4px;\n}\n\n.yunPanel .yun-mini-btn {\n    flex: 1;\n    height: 22px;\n    padding: 0 4px;\n    border-radius: 5px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #374151;\n    font-size: 11px;\n    cursor: pointer;\n    transition: all 0.15s ease;\n}\n\n.yunPanel .yun-mini-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-mini-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
 ;// CONCATENATED MODULE: ./src/wk_v2.js
+
 
 
 
@@ -3237,7 +3885,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.5.6" : 0);
+    ( true ? "0.6.0" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -3392,6 +4040,9 @@ function setButtonsState({ isRunning, isBusy }) {
     const doOneBtn = document.getElementById('yun_doone');
     const saveBtn = document.getElementById('yun_save');
     const resetBtn = document.getElementById('yun_reset');
+    const exportBtn = document.getElementById('yun_bank_export');
+    const importBtn = document.getElementById('yun_bank_import');
+    const refreshBtn = document.getElementById('yun_bank_refresh');
     if (startBtn) {
         if (isRunning) {
             startBtn.textContent = '停止';
@@ -3405,9 +4056,13 @@ function setButtonsState({ isRunning, isBusy }) {
             startBtn.disabled = !!isBusy;
         }
     }
-    if (doOneBtn) doOneBtn.disabled = !!isRunning || !!isBusy;
-    if (saveBtn) saveBtn.disabled = !!isRunning || !!isBusy;
-    if (resetBtn) resetBtn.disabled = !!isRunning || !!isBusy;
+    const lockAction = !!isRunning || !!isBusy;
+    if (doOneBtn) doOneBtn.disabled = lockAction;
+    if (saveBtn) saveBtn.disabled = lockAction;
+    if (resetBtn) resetBtn.disabled = lockAction;
+    if (exportBtn) exportBtn.disabled = lockAction;
+    if (importBtn) importBtn.disabled = lockAction;
+    if (refreshBtn) refreshBtn.disabled = lockAction;
 }
 
 async function waitDelayWithCountdown(ms) {
@@ -3703,6 +4358,60 @@ async function runAutoLoop() {
 // 悬浮窗渲染与 SPA 路由感知
 // ===========================================
 let metaFetchingKey = '';
+let bankFetchingId = '';
+
+function setBankStatusText(text, isHit = false) {
+    const el = document.getElementById('yun_bank_status');
+    if (!el) return;
+    el.textContent = String(text || '');
+    el.classList.toggle('hit', !!isHit);
+}
+
+function renderBankStatusFromCache(bookId, bank) {
+    if (!bookId) {
+        setBankStatusText('进入课程后自动识别教程 ID', false);
+        return;
+    }
+    if (!bank) {
+        setBankStatusText(`教程 ${bookId} · 检测题库中...`, false);
+        return;
+    }
+    if (bank.source === 'merged') {
+        setBankStatusText(`教程 ${bookId} · 云端+本地 ${bank.count} 题`, true);
+    } else if (bank.source === 'local') {
+        setBankStatusText(`教程 ${bookId} · 本地题库 ${bank.count} 题`, true);
+    } else if (bank.source === 'remote') {
+        setBankStatusText(`教程 ${bookId} · 云端题库 ${bank.count} 题`, true);
+    } else {
+        setBankStatusText(`教程 ${bookId} · 暂无题库（自动回退试错）`, false);
+    }
+}
+
+async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
+    if (!route || route.readerType === 'textbook' || !courseDetail) return null;
+    const { bookId } = getBookMeta(courseDetail, route);
+    if (!bookId) return null;
+    if (!forceRemote) {
+        const cached = getCachedBookBank(bookId);
+        if (cached) {
+            renderBankStatusFromCache(bookId, cached);
+            return cached;
+        }
+        if (bankFetchingId === bookId) return null;
+    }
+    bankFetchingId = bookId;
+    renderBankStatusFromCache(bookId, null);
+    try {
+        const bank = await loadBookBank(bookId, { forceRemote });
+        renderBankStatusFromCache(bookId, bank);
+        return bank;
+    } catch {
+        setBankStatusText(`教程 ${bookId} · 题库拉取失败（自动试错）`, false);
+        return null;
+    } finally {
+        if (bankFetchingId === bookId) bankFetchingId = '';
+    }
+}
 
 function updateMetaDisplay(courseDetail) {
     const badge = document.getElementById('yun_mode_badge');
@@ -3722,6 +4431,11 @@ function updateMetaDisplay(courseDetail) {
                 if (metaFetchingKey === cacheKey) metaFetchingKey = '';
             });
         }
+        if (detail && route.readerType !== 'textbook') {
+            ensureBankStatusLoaded(detail, route, false);
+        } else if (route.readerType === 'textbook') {
+            setBankStatusText('教材阅读页不支持课程题库', false);
+        }
         const pageInfo = getPaginationInfo();
         const parts = [];
         if (detail?.learnMode === 2) parts.push('闯关模式');
@@ -3735,6 +4449,7 @@ function updateMetaDisplay(courseDetail) {
     } else {
         if (badge) badge.textContent = '待机';
         setMetaText('进入“课程学习”页后即可答题');
+        setBankStatusText('进入课程后自动识别教程 ID', false);
     }
 }
 
@@ -3767,8 +4482,18 @@ function updatePanelVisibility() {
     }
 }
 
+function updateAnswerModeUi(mode) {
+    const items = document.querySelectorAll('#yun_answer_mode_group .yun-speed-item');
+    items.forEach((label) => {
+        const input = label.querySelector('input[type="radio"]');
+        const active = input && input.value === mode;
+        if (input) input.checked = !!active;
+        label.classList.toggle('active', !!active);
+    });
+}
+
 function updateSpeedSelectionUi(mode) {
-    const items = document.querySelectorAll('.yun-speed-item');
+    const items = document.querySelectorAll('#yun_speed_group .yun-speed-item');
     items.forEach((label) => {
         const input = label.querySelector('input[type="radio"]');
         const active = input && input.value === mode;
@@ -3798,6 +4523,7 @@ async function initConfToUi() {
     setChecked('set_auto_record', user_config.autorecord);
     setChecked('set_manu', user_config.autostop);
     setChecked('set_redo', user_config.redo);
+    updateAnswerModeUi(user_config.answerMode);
     updateSpeedSelectionUi(user_config.speedMode);
     setVal('set_delay', user_config.delay);
     setVal('set_loop', user_config.loop);
@@ -3812,6 +4538,10 @@ function syncUiToConfig() {
     user_config.autorecord = !!document.getElementById('set_auto_record')?.checked;
     user_config.autostop = !!document.getElementById('set_manu')?.checked;
     user_config.redo = !!document.getElementById('set_redo')?.checked;
+    const checkedAnswerMode = document.querySelector('input[name="yun_answer_mode"]:checked')?.value;
+    if (checkedAnswerMode && ANSWER_MODES[checkedAnswerMode]) {
+        user_config.answerMode = checkedAnswerMode;
+    }
     const checkedSpeed = document.querySelector('input[name="yun_speed_mode"]:checked')?.value;
     if (checkedSpeed && SPEED_PROFILES[checkedSpeed]) {
         user_config.speedMode = checkedSpeed;
@@ -3866,6 +4596,28 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
+            </div>
+            <div class="yun-section-title">答题模式</div>
+            <div class="yun-speed-group" id="yun_answer_mode_group">
+                ${['bank', 'trial'].map((id) => {
+                    const m = ANSWER_MODES[id];
+                    return `
+                        <label class="yun-speed-item yun-answer-mode-item" data-mode="${m.id}">
+                            <input type="radio" name="yun_answer_mode" value="${m.id}">
+                            <span class="yun-speed-name">${m.label}</span>
+                            <span class="yun-speed-desc" title="${m.desc}">${m.desc}</span>
+                        </label>
+                    `;
+                }).join('')}
+            </div>
+            <div class="yun-bank-box">
+                <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程 ID</div>
+                <div class="yun-bank-actions">
+                    <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并下载 JSON">导出题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
+                    <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
+                </div>
             </div>
             <div class="yun-section-title">答题节奏</div>
             <div class="yun-speed-group" id="yun_speed_group">
@@ -3935,6 +4687,107 @@ function mountPanel() {
     });
     document.getElementById('yun_close').addEventListener('click', () => {
         panel.style.display = 'none';
+    });
+
+    // 答题模式切换（支持运行中实时生效）
+    document.querySelectorAll('input[name="yun_answer_mode"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+            const mode = radio.value;
+            if (!ANSWER_MODES[mode]) return;
+            user_config.answerMode = mode;
+            updateAnswerModeUi(mode);
+            if (!running) setMainStatus(`已切换为「${ANSWER_MODES[mode].label}」`);
+        });
+    });
+
+    // 题库工具：导出整书答案 / 本地导入 JSON / 刷新云端题库
+    document.getElementById('yun_bank_export').addEventListener('click', async () => {
+        if (busy) return;
+        busy = true;
+        running = true;
+        setButtonsState({ isRunning: true, isBusy: true });
+        try {
+            await exportCourseQuestionBank({
+                onMainStatus: setMainStatus,
+                onStepStatus: setStepStatus,
+                shouldStop
+            });
+        } catch (err) {
+            if (err?.message === 'STOPPED') {
+                setMainStatus('已手动停止导出');
+                setStepStatus('');
+            } else {
+                console.error('[QuestionBank] 导出失败:', err);
+                setMainStatus('导出题库失败（详见控制台）');
+                setStepStatus(err?.message || String(err));
+            }
+        } finally {
+            running = false;
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
+    });
+
+    const bankFileInput = document.getElementById('yun_bank_file');
+    document.getElementById('yun_bank_import').addEventListener('click', () => {
+        if (busy || !bankFileInput) return;
+        bankFileInput.value = '';
+        bankFileInput.click();
+    });
+    bankFileInput.addEventListener('change', async () => {
+        const file = bankFileInput.files?.[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const route = parseReaderRoute();
+            const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
+            const currentBookId = detail ? getBookMeta(detail, route).bookId : '';
+            const res = await importLocalBankJson(text, currentBookId);
+            if (res.matchesCurrentBook && detail && route) {
+                await ensureBankStatusLoaded(detail, route, false);
+            }
+            setMainStatus(`已导入本地题库：${res.totalCount} 题`);
+            setStepStatus(res.matchesCurrentBook
+                ? `教程 ${res.bookId} 已生效，可直接用题库模式答题`
+                : `已保存至教程 ${res.bookId}（与当前教程不同，切到对应课程生效）`);
+        } catch (err) {
+            console.error('[QuestionBank] 导入失败:', err);
+            setMainStatus('导入本地题库失败');
+            setStepStatus(err?.message || String(err));
+        }
+    });
+
+    document.getElementById('yun_bank_refresh').addEventListener('click', async () => {
+        if (busy) return;
+        const route = parseReaderRoute();
+        if (!route || route.readerType === 'textbook') {
+            setMainStatus('请先进入课程学习页面');
+            return;
+        }
+        busy = true;
+        setButtonsState({ isRunning: false, isBusy: true });
+        try {
+            setMainStatus('正在拉取云端题库...');
+            setStepStatus('连接 GitHub 题库镜像中...');
+            const detail = runtimeCache.courseDetailMap.get(String(route.bizId)) || await getCourseDetail(route.bizId);
+            const bank = await ensureBankStatusLoaded(detail, route, true);
+            if (bank && bank.count > 0) {
+                setMainStatus(`题库已就绪（共 ${bank.count} 题）`);
+                setStepStatus(bank.source === 'merged'
+                    ? `云端 ${bank.remoteCount} 题 + 本地 ${bank.localCount} 题`
+                    : (bank.source === 'remote' ? '来自云端 GitHub 题库' : '来自本地导入题库'));
+            } else {
+                const { bookId } = getBookMeta(detail, route);
+                setMainStatus('云端暂未收录本教程题库');
+                setStepStatus(`教程ID ${bookId} · 答题时将自动回退试错模式`);
+            }
+        } catch (err) {
+            setMainStatus('刷新云端题库失败');
+            setStepStatus(err?.message || String(err));
+        } finally {
+            busy = false;
+            setButtonsState({ isRunning: false, isBusy: false });
+        }
     });
 
     // 速度档位切换（支持运行中实时生效，并同步推荐挂机时长）
