@@ -9,7 +9,7 @@
 全 24 种题型 ｜ 云端题库直答 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
-<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.6.4-76bad9"></a>
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.6.5-76bad9"></a>
 <img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
 <img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B-76bad9">
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>

@@ -1875,8 +1875,7 @@ export async function verifyCourseQuestionBank({
     onStepStatus,
     shouldStop,
     confirmLiveProbe,
-    confirmDownloadPatch,
-    confirmDownloadClean
+    confirmDownloadPatch
 } = {}) {
     const route = parseReaderRoute();
     if (!route || route.readerType === 'textbook') {
@@ -2276,57 +2275,34 @@ export async function verifyCourseQuestionBank({
     }
 
     // =========================================
-    // 阶段 3：汇总结果，导出疑点/错题修复补丁（可直接合并仓库）或洁净全量题库
+    // 阶段 3：汇总结果；仅在存在疑点/错题/脏数据时导出修复补丁并启用本地修正，全部无误时绝不写入本地题库
     // =========================================
-    const invalidIdSet = new Set(invalidList.map((x) => String(x.qid)));
     const unresolvedSuspectItems = suspectList.filter((item) => {
         const k = String(item.qid);
         return !verifiedIds.has(k) && !correctedMap.has(k);
     });
 
-    const cleanedQuestions = {};
-    let newlyVerifiedCount = 0;
-
-    for (const [qid, entry] of bank.byId.entries()) {
-        if (invalidIdSet.has(qid)) continue;
-        if (correctedMap.has(qid)) {
-            const c = correctedMap.get(qid);
-            cleanedQuestions[qid] = {
-                type: c.type,
-                answer: c.answer,
-                ...(c.hash ? { hash: c.hash } : {}),
-                verified: true
-            };
-            continue;
-        }
-        const nowVerified = entry.verified || verifiedIds.has(qid);
-        if (nowVerified && !entry.verified) newlyVerifiedCount += 1;
-        cleanedQuestions[qid] = {
-            type: entry.type,
-            answer: sanitizeStoredAnswer(entry.type, entry.answer),
-            ...(entry.hash ? { hash: entry.hash } : {}),
-            ...(nowVerified ? { verified: true } : {}),
-            ...(entry.sub ? { sub: true } : {})
-        };
-    }
-
     const totalPassed = verifiedIds.size;
     const unresolvedSuspects = unresolvedSuspectItems.length;
-    const summaryText = `校验完成：实证 ${totalPassed} · 纠偏 ${correctedMap.size} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
-    if (onMainStatus) onMainStatus(summaryText);
-    if (onStepStatus) {
-        if (restoredQuestionCount > 0) {
-            onStepStatus(`已自动帮账号恢复 ${restoredQuestionCount} 道错题为满分，可导出补丁修复仓库`);
-        } else if (correctedMap.size > 0) {
-            onStepStatus(`已纠偏 ${correctedMap.size} 题，可导出补丁 JSON 合并修复仓库`);
-        } else if (invalidList.length === 0 && unresolvedSuspects === 0) {
-            onStepStatus('全部命中题目均已实证无误！');
-        } else {
-            onStepStatus('疑点/异常清单已输出至 F12 控制台，可导出补丁');
+    const hasPatchContent = correctedMap.size > 0 || invalidList.length > 0 || unresolvedSuspects > 0;
+
+    if (!hasPatchContent) {
+        if (onMainStatus) onMainStatus(`校验通过：实证 ${totalPassed} 题 · 0 疑点 · 0 异常`);
+        if (onStepStatus) onStepStatus('全部命中题目均无误，继续保持当前题库');
+    } else {
+        const summaryText = `校验完成：实证 ${totalPassed} · 纠偏 ${correctedMap.size} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
+        if (onMainStatus) onMainStatus(summaryText);
+        if (onStepStatus) {
+            if (restoredQuestionCount > 0) {
+                onStepStatus(`已自动帮账号恢复 ${restoredQuestionCount} 道错题为满分，可导出补丁修复仓库`);
+            } else if (correctedMap.size > 0) {
+                onStepStatus(`已纠偏 ${correctedMap.size} 题，可导出补丁 JSON 合并修复仓库`);
+            } else {
+                onStepStatus('疑点/异常清单已输出至 F12 控制台，可导出补丁分析');
+            }
         }
     }
 
-    const hasPatchContent = correctedMap.size > 0 || invalidList.length > 0 || unresolvedSuspects > 0;
     if (hasPatchContent && typeof confirmDownloadPatch === 'function') {
         const shouldSavePatch = await confirmDownloadPatch({
             bookId,
@@ -2370,43 +2346,15 @@ export async function verifyCourseQuestionBank({
             };
             const patchFilename = `patch_${bookId}.json`;
             downloadJsonFile(patchFilename, patchObj);
-            // 若补丁含可落地的纠偏或删脏数据，同步更新本地缓存立即生效
+            // 仅当存在实际纠偏或需删脏数据时，自动应用本地补丁层立即生效
             if (correctedMap.size > 0 || removedIds.length > 0) {
                 try {
                     await importLocalBankJson(JSON.stringify(patchObj), bookId);
                 } catch {}
+                if (onStepStatus) onStepStatus(`已导出 ${patchFilename} 并自动启用本地修复补丁`);
+            } else {
+                if (onStepStatus) onStepStatus(`已导出疑点分析文件 ${patchFilename}（未改动当前题库）`);
             }
-            if (onStepStatus) onStepStatus(`已导出修复补丁 ${patchFilename}（可直接合并至题库仓库）`);
-        }
-    } else if (newlyVerifiedCount > 0 && typeof confirmDownloadClean === 'function') {
-        const shouldSave = await confirmDownloadClean({
-            bookId,
-            bookTitle,
-            totalClean: Object.keys(cleanedQuestions).length,
-            removedInvalid: invalidList.length,
-            correctedCount: correctedMap.size,
-            newlyVerifiedCount
-        });
-        if (shouldSave) {
-            const sortedQuestions = Object.fromEntries(
-                Object.entries(cleanedQuestions).sort((a, b) => Number(a[0]) - Number(b[0]))
-            );
-            const cleanObj = {
-                schemaVersion: 1,
-                bookId,
-                bookTitle: bookTitle || bank.bookTitle || '',
-                questionBankId,
-                ...(bank.bankVersion ? { bankVersion: bank.bankVersion } : {}),
-                updatedAt: new Date().toISOString().slice(0, 10),
-                questionCount: Object.keys(sortedQuestions).length,
-                questions: sortedQuestions
-            };
-            const filename = `${bookId}.json`;
-            downloadJsonFile(filename, cleanObj);
-            try {
-                await importLocalBankJson(JSON.stringify(cleanObj), bookId);
-            } catch {}
-            if (onStepStatus) onStepStatus(`已下载洁净版 ${filename} 并同步至本地缓存`);
         }
     }
 

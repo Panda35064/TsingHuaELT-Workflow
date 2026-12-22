@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.6.4
+// @version     0.6.5
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -1917,6 +1917,8 @@ const REMOTE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;   // 云端题库本地缓存 1
 const REMOTE_404_TTL_MS = 60 * 60 * 1000;          // 未收录教程负缓存 1 小时（可手动点刷新跳过）
 
 const memoryBankCache = new Map(); // bookId -> compiled bank
+let sessionRemoteIndexCache = null; // 当前页面会话内缓存一次 index.json，刷新页面自动重新检查
+let sessionRemoteIndexPromise = null;
 
 async function gmGet(key, defVal = null) {
     try {
@@ -2014,12 +2016,12 @@ function computeQuestionHash(q) {
     return fnv1aHex(parts.join('::'));
 }
 
-function getMirrorUrls(bookId) {
-    const rel = `banks/${encodeURIComponent(bookId)}.json`;
+function getMirrorUrlsForPath(rel, { bustCache = false } = {}) {
+    const qs = bustCache ? `?t=${Date.now()}` : '';
     return [
         {
             name: 'gh-proxy',
-            url: `https://v4.gh-proxy.org/https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+            url: `https://v4.gh-proxy.org/https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}${qs}`
         },
         {
             name: 'jsdelivr',
@@ -2027,9 +2029,14 @@ function getMirrorUrls(bookId) {
         },
         {
             name: 'github-raw',
-            url: `https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+            url: `https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}${qs}`
         }
     ];
+}
+
+function getMirrorUrls(bookId, opts = {}) {
+    const rel = `banks/${encodeURIComponent(bookId)}.json`;
+    return getMirrorUrlsForPath(rel, opts);
 }
 
 function fetchJsonUrl(url, timeoutMs = 10000) {
@@ -2062,8 +2069,8 @@ function fetchJsonUrl(url, timeoutMs = 10000) {
     });
 }
 
-async function fetchRemoteBankJson(bookId) {
-    const mirrors = getMirrorUrls(bookId);
+async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
+    const mirrors = getMirrorUrls(bookId, { bustCache });
     let notFoundCount = 0;
     let lastError = '';
 
@@ -2071,7 +2078,7 @@ async function fetchRemoteBankJson(bookId) {
         try {
             const res = await fetchJsonUrl(m.url, 10000);
             if (res.status === 200 && res.data && typeof res.data.questions === 'object') {
-                console.log(`[QuestionBank] 云端题库拉取成功 (${m.name}): bookId=${bookId}, count=${Object.keys(res.data.questions).length}`);
+                console.log(`[QuestionBank] 云端题库拉取成功 (${m.name}): bookId=${bookId}, ver=${res.data.bankVersion || '-'}, count=${Object.keys(res.data.questions).length}`);
                 return { ok: true, data: res.data, mirror: m.name };
             }
             if (res.status === 404) {
@@ -2094,6 +2101,47 @@ async function fetchRemoteBankJson(bookId) {
     };
 }
 
+// 轻量拉取题库仓库 index.json（<1KB），用于打开/刷新页面时自动检测云端是否有新版本
+async function fetchRemoteIndexJson({ force = false } = {}) {
+    if (!force && sessionRemoteIndexCache) return sessionRemoteIndexCache;
+    if (!force && sessionRemoteIndexPromise) return sessionRemoteIndexPromise;
+
+    sessionRemoteIndexPromise = (async () => {
+        const mirrors = getMirrorUrlsForPath('index.json', { bustCache: true });
+        for (const m of mirrors) {
+            try {
+                const res = await fetchJsonUrl(m.url, 8000);
+                if (res.status === 200 && res.data && typeof res.data.books === 'object') {
+                    sessionRemoteIndexCache = res.data;
+                    return res.data;
+                }
+            } catch {}
+        }
+        return null;
+    })();
+
+    try {
+        return await sessionRemoteIndexPromise;
+    } finally {
+        sessionRemoteIndexPromise = null;
+    }
+}
+
+function isRemoteMetaNewer(remoteMeta, cachedData) {
+    if (!remoteMeta || typeof remoteMeta !== 'object') return false;
+    if (!cachedData || typeof cachedData.questions !== 'object') return true;
+    const remoteVer = String(remoteMeta.bankVersion || '').trim();
+    const cachedVer = String(cachedData.bankVersion || '').trim();
+    if (remoteVer && remoteVer !== cachedVer) return true;
+    const remoteCount = Number(remoteMeta.questionCount) || 0;
+    const cachedCount = Number(cachedData.questionCount) || Object.keys(cachedData.questions).length;
+    if (remoteCount > 0 && remoteCount !== cachedCount) return true;
+    const remoteDate = String(remoteMeta.updatedAt || '').trim();
+    const cachedDate = String(cachedData.updatedAt || '').trim();
+    if (remoteDate && remoteDate !== cachedDate) return true;
+    return false;
+}
+
 function compileBank(bookId, remoteData, localData) {
     const byId = new Map();
     const byHash = new Map();
@@ -2114,15 +2162,19 @@ function compileBank(bookId, remoteData, localData) {
     };
 
     const hasRemote = !!(remoteData && typeof remoteData.questions === 'object' && Object.keys(remoteData.questions).length > 0);
-    const hasLocal = !!(localData && typeof localData.questions === 'object' && Object.keys(localData.questions).length > 0);
+    const localQCount = (localData && typeof localData.questions === 'object') ? Object.keys(localData.questions).length : 0;
+    const localRemovedIds = Array.isArray(localData?.removedQuestionIds) ? localData.removedQuestionIds.map(String) : [];
+    const hasLocal = localQCount > 0 || localRemovedIds.length > 0;
 
     if (hasRemote) {
+        const removedSet = new Set(localRemovedIds);
         for (const [qid, entry] of Object.entries(remoteData.questions)) {
+            if (removedSet.has(String(qid))) continue;
             putEntry(qid, entry, 'remote');
         }
     }
-    // 本地导入的题库优先级更高（覆盖同题或补充新题）
-    if (hasLocal) {
+    // 本地导入的题库/修复补丁优先级更高（覆盖同题或补充新题）
+    if (localQCount > 0) {
         for (const [qid, entry] of Object.entries(localData.questions)) {
             putEntry(qid, entry, 'local');
         }
@@ -2137,7 +2189,7 @@ function compileBank(bookId, remoteData, localData) {
     const localVersion = String(localData?.bankVersion || '').trim();
     const bankVersion = source === 'local'
         ? localVersion
-        : (source === 'remote' ? remoteVersion : (localVersion || remoteVersion));
+        : (remoteVersion || localVersion);
 
     return {
         bookId: String(bookId),
@@ -2149,7 +2201,7 @@ function compileBank(bookId, remoteData, localData) {
         source,
         count: byId.size,
         remoteCount: hasRemote ? Object.keys(remoteData.questions).length : 0,
-        localCount: hasLocal ? Object.keys(localData.questions).length : 0,
+        localCount: localQCount + localRemovedIds.length,
         byId,
         byHash
     };
@@ -2179,7 +2231,7 @@ async function loadBookBank(bookId, { forceRemote = false } = {}) {
     if (cacheValid) {
         remoteData = cachedRemote.data || null;
     } else {
-        const fetched = await fetchRemoteBankJson(id);
+        const fetched = await fetchRemoteBankJson(id, { bustCache: forceRemote });
         if (fetched.ok && fetched.data) {
             remoteData = fetched.data;
             await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: false, data: fetched.data });
@@ -2195,6 +2247,59 @@ async function loadBookBank(bookId, { forceRemote = false } = {}) {
     const compiled = compileBank(id, remoteData, localData);
     memoryBankCache.set(id, compiled);
     return compiled;
+}
+
+// 打开/刷新页面时轻量比对 index.json，发现云端新版本或新收录教程时自动拉取更新
+async function checkRemoteBankUpdate(bookId, { forceIndex = false } = {}) {
+    const id = String(bookId || '').trim();
+    if (!id) return { checked: false, updated: false, bank: null };
+
+    const indexData = await fetchRemoteIndexJson({ force: forceIndex });
+    if (!indexData || typeof indexData.books !== 'object') {
+        return { checked: false, updated: false, bank: memoryBankCache.get(id) || null };
+    }
+
+    const remoteMeta = indexData.books[id];
+    const localData = await gmGet(`bank_local_${id}`, null);
+    const cachedRemote = await gmGet(`bank_remote_${id}`, null);
+    const now = Date.now();
+
+    if (!remoteMeta) {
+        if (!cachedRemote?.data) {
+            await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: true, data: null });
+        }
+        return { checked: true, updated: false, notFound: true, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
+    }
+
+    if (!isRemoteMetaNewer(remoteMeta, cachedRemote?.data)) {
+        // 云端已是最新版，顺手续期缓存时间戳
+        if (cachedRemote?.data) {
+            await gmSet(`bank_remote_${id}`, { ...cachedRemote, fetchedAt: now });
+        }
+        return { checked: true, updated: false, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
+    }
+
+    const prevVersion = String(cachedRemote?.data?.bankVersion || '').trim();
+    const targetVersion = String(remoteMeta.bankVersion || '').trim();
+    console.log(`[QuestionBank] 检测到云端题库有更新 (${id}): ${prevVersion || '无/旧版'} → ${targetVersion || '新版'}，正在自动拉取...`);
+
+    const fetched = await fetchRemoteBankJson(id, { bustCache: true });
+    if (fetched.ok && fetched.data) {
+        await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: false, data: fetched.data });
+        const compiled = compileBank(id, fetched.data, localData);
+        memoryBankCache.set(id, compiled);
+        const newVersion = String(fetched.data.bankVersion || targetVersion || '').trim();
+        console.log(`[QuestionBank] 云端题库自动更新完成 (${id}): ${newVersion || '已更新'} (${compiled.remoteCount} 题)`);
+        return {
+            checked: true,
+            updated: true,
+            prevVersion,
+            newVersion,
+            bank: compiled
+        };
+    }
+
+    return { checked: true, updated: false, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
 }
 
 function getCachedBookBank(bookId) {
@@ -2287,6 +2392,7 @@ async function importLocalBankJson(jsonText, currentBookId = '') {
 
     const existing = await gmGet(`bank_local_${bookId}`, null);
     const mergedQuestions = { ...(existing?.questions || {}) };
+    const removedSet = new Set(Array.isArray(existing?.removedQuestionIds) ? existing.removedQuestionIds.map(String) : []);
     let importedCount = 0;
     let addedCount = 0;
     let removedCount = 0;
@@ -2296,6 +2402,9 @@ async function importLocalBankJson(jsonText, currentBookId = '') {
             const k = String(rid);
             if (mergedQuestions[k]) {
                 delete mergedQuestions[k];
+            }
+            if (!removedSet.has(k)) {
+                removedSet.add(k);
                 removedCount += 1;
             }
         }
@@ -2303,6 +2412,7 @@ async function importLocalBankJson(jsonText, currentBookId = '') {
 
     for (const [qid, entry] of Object.entries(parsed.questions || {})) {
         if (!entry || entry.answer === undefined || entry.answer === null || entry.answer === '') continue;
+        removedSet.delete(String(qid));
         if (!mergedQuestions[qid]) addedCount += 1;
         mergedQuestions[qid] = {
             type: entry.type || '',
@@ -2319,12 +2429,14 @@ async function importLocalBankJson(jsonText, currentBookId = '') {
     }
 
     const resolvedVersion = String(parsed.bankVersion || parsed.baseBankVersion || existing?.bankVersion || '').trim();
+    const removedList = Array.from(removedSet).sort((a, b) => Number(a) - Number(b));
     const saved = {
         schemaVersion: 1,
         bookId,
         bookTitle: String(parsed.bookTitle || existing?.bookTitle || '').trim(),
         questionBankId: Number(parsed.questionBankId || existing?.questionBankId) || 0,
         ...(resolvedVersion ? { bankVersion: resolvedVersion } : {}),
+        ...(removedList.length ? { removedQuestionIds: removedList } : {}),
         updatedAt: new Date().toISOString().slice(0, 10),
         questionCount: Object.keys(mergedQuestions).length,
         questions: mergedQuestions
@@ -4229,8 +4341,7 @@ async function verifyCourseQuestionBank({
     onStepStatus,
     shouldStop,
     confirmLiveProbe,
-    confirmDownloadPatch,
-    confirmDownloadClean
+    confirmDownloadPatch
 } = {}) {
     const route = parseReaderRoute();
     if (!route || route.readerType === 'textbook') {
@@ -4630,57 +4741,34 @@ async function verifyCourseQuestionBank({
     }
 
     // =========================================
-    // 阶段 3：汇总结果，导出疑点/错题修复补丁（可直接合并仓库）或洁净全量题库
+    // 阶段 3：汇总结果；仅在存在疑点/错题/脏数据时导出修复补丁并启用本地修正，全部无误时绝不写入本地题库
     // =========================================
-    const invalidIdSet = new Set(invalidList.map((x) => String(x.qid)));
     const unresolvedSuspectItems = suspectList.filter((item) => {
         const k = String(item.qid);
         return !verifiedIds.has(k) && !correctedMap.has(k);
     });
 
-    const cleanedQuestions = {};
-    let newlyVerifiedCount = 0;
-
-    for (const [qid, entry] of bank.byId.entries()) {
-        if (invalidIdSet.has(qid)) continue;
-        if (correctedMap.has(qid)) {
-            const c = correctedMap.get(qid);
-            cleanedQuestions[qid] = {
-                type: c.type,
-                answer: c.answer,
-                ...(c.hash ? { hash: c.hash } : {}),
-                verified: true
-            };
-            continue;
-        }
-        const nowVerified = entry.verified || verifiedIds.has(qid);
-        if (nowVerified && !entry.verified) newlyVerifiedCount += 1;
-        cleanedQuestions[qid] = {
-            type: entry.type,
-            answer: sanitizeStoredAnswer(entry.type, entry.answer),
-            ...(entry.hash ? { hash: entry.hash } : {}),
-            ...(nowVerified ? { verified: true } : {}),
-            ...(entry.sub ? { sub: true } : {})
-        };
-    }
-
     const totalPassed = verifiedIds.size;
     const unresolvedSuspects = unresolvedSuspectItems.length;
-    const summaryText = `校验完成：实证 ${totalPassed} · 纠偏 ${correctedMap.size} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
-    if (onMainStatus) onMainStatus(summaryText);
-    if (onStepStatus) {
-        if (restoredQuestionCount > 0) {
-            onStepStatus(`已自动帮账号恢复 ${restoredQuestionCount} 道错题为满分，可导出补丁修复仓库`);
-        } else if (correctedMap.size > 0) {
-            onStepStatus(`已纠偏 ${correctedMap.size} 题，可导出补丁 JSON 合并修复仓库`);
-        } else if (invalidList.length === 0 && unresolvedSuspects === 0) {
-            onStepStatus('全部命中题目均已实证无误！');
-        } else {
-            onStepStatus('疑点/异常清单已输出至 F12 控制台，可导出补丁');
+    const hasPatchContent = correctedMap.size > 0 || invalidList.length > 0 || unresolvedSuspects > 0;
+
+    if (!hasPatchContent) {
+        if (onMainStatus) onMainStatus(`校验通过：实证 ${totalPassed} 题 · 0 疑点 · 0 异常`);
+        if (onStepStatus) onStepStatus('全部命中题目均无误，继续保持当前题库');
+    } else {
+        const summaryText = `校验完成：实证 ${totalPassed} · 纠偏 ${correctedMap.size} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
+        if (onMainStatus) onMainStatus(summaryText);
+        if (onStepStatus) {
+            if (restoredQuestionCount > 0) {
+                onStepStatus(`已自动帮账号恢复 ${restoredQuestionCount} 道错题为满分，可导出补丁修复仓库`);
+            } else if (correctedMap.size > 0) {
+                onStepStatus(`已纠偏 ${correctedMap.size} 题，可导出补丁 JSON 合并修复仓库`);
+            } else {
+                onStepStatus('疑点/异常清单已输出至 F12 控制台，可导出补丁分析');
+            }
         }
     }
 
-    const hasPatchContent = correctedMap.size > 0 || invalidList.length > 0 || unresolvedSuspects > 0;
     if (hasPatchContent && typeof confirmDownloadPatch === 'function') {
         const shouldSavePatch = await confirmDownloadPatch({
             bookId,
@@ -4724,43 +4812,15 @@ async function verifyCourseQuestionBank({
             };
             const patchFilename = `patch_${bookId}.json`;
             downloadJsonFile(patchFilename, patchObj);
-            // 若补丁含可落地的纠偏或删脏数据，同步更新本地缓存立即生效
+            // 仅当存在实际纠偏或需删脏数据时，自动应用本地补丁层立即生效
             if (correctedMap.size > 0 || removedIds.length > 0) {
                 try {
                     await importLocalBankJson(JSON.stringify(patchObj), bookId);
                 } catch {}
+                if (onStepStatus) onStepStatus(`已导出 ${patchFilename} 并自动启用本地修复补丁`);
+            } else {
+                if (onStepStatus) onStepStatus(`已导出疑点分析文件 ${patchFilename}（未改动当前题库）`);
             }
-            if (onStepStatus) onStepStatus(`已导出修复补丁 ${patchFilename}（可直接合并至题库仓库）`);
-        }
-    } else if (newlyVerifiedCount > 0 && typeof confirmDownloadClean === 'function') {
-        const shouldSave = await confirmDownloadClean({
-            bookId,
-            bookTitle,
-            totalClean: Object.keys(cleanedQuestions).length,
-            removedInvalid: invalidList.length,
-            correctedCount: correctedMap.size,
-            newlyVerifiedCount
-        });
-        if (shouldSave) {
-            const sortedQuestions = Object.fromEntries(
-                Object.entries(cleanedQuestions).sort((a, b) => Number(a[0]) - Number(b[0]))
-            );
-            const cleanObj = {
-                schemaVersion: 1,
-                bookId,
-                bookTitle: bookTitle || bank.bookTitle || '',
-                questionBankId,
-                ...(bank.bankVersion ? { bankVersion: bank.bankVersion } : {}),
-                updatedAt: new Date().toISOString().slice(0, 10),
-                questionCount: Object.keys(sortedQuestions).length,
-                questions: sortedQuestions
-            };
-            const filename = `${bookId}.json`;
-            downloadJsonFile(filename, cleanObj);
-            try {
-                await importLocalBankJson(JSON.stringify(cleanObj), bookId);
-            } catch {}
-            if (onStepStatus) onStepStatus(`已下载洁净版 ${filename} 并同步至本地缓存`);
         }
     }
 
@@ -4794,7 +4854,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.6.4" : 0);
+    ( true ? "0.6.5" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -5272,6 +5332,7 @@ async function runAutoLoop() {
 // ===========================================
 let metaFetchingKey = '';
 let bankFetchingId = '';
+const autoCheckedUpdateIds = new Set(); // 每次打开/刷新页面后对每本教程自动检查一次云端更新
 
 function setClearLocalBtnVisible(visible, localCount = 0) {
     const btn = document.getElementById('yun_bank_clear_local');
@@ -5320,6 +5381,24 @@ function renderBankStatusFromCache(bookId, bank) {
     }
 }
 
+async function triggerAutoRemoteUpdateCheck(bookId) {
+    if (!bookId || autoCheckedUpdateIds.has(bookId)) return;
+    autoCheckedUpdateIds.add(bookId);
+    try {
+        const res = await checkRemoteBankUpdate(bookId);
+        if (res?.updated && res.bank) {
+            renderBankStatusFromCache(bookId, res.bank);
+            if (!running && !busy) {
+                const verTip = res.prevVersion
+                    ? `${res.prevVersion} → ${res.newVersion || '新版'}`
+                    : (res.newVersion || '新版');
+                setMainStatus(`云端题库已自动更新 (${verTip})`);
+                setStepStatus(`当前共 ${res.bank.remoteCount} 题，已同步至本地缓存`);
+            }
+        }
+    } catch {}
+}
+
 async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
     if (!route || route.readerType === 'textbook' || !courseDetail) return null;
     const { bookId } = getBookMeta(courseDetail, route);
@@ -5328,6 +5407,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
         const cached = getCachedBookBank(bookId);
         if (cached) {
             renderBankStatusFromCache(bookId, cached);
+            triggerAutoRemoteUpdateCheck(bookId);
             return cached;
         }
         if (bankFetchingId === bookId) return null;
@@ -5337,6 +5417,12 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
     try {
         const bank = await loadBookBank(bookId, { forceRemote });
         renderBankStatusFromCache(bookId, bank);
+        if (forceRemote) {
+            autoCheckedUpdateIds.add(bookId);
+        } else {
+            // 首次打开或刷新页面时后台静默比对云端 index.json，有新版则自动热更新
+            triggerAutoRemoteUpdateCheck(bookId);
+        }
         return bank;
     } catch {
         setBankStatusText('题库拉取失败 · 自动转试错', false, bookId);
@@ -5706,18 +5792,8 @@ function mountPanel() {
                         `• 待删除脏数据：${removedInvalid} 题\n` +
                         `• 未实测/待查疑点：${unresolvedSuspects} 题\n` +
                         restoreLine +
-                        `\n下载后可直接交给题库仓库 merge_bank.mjs 一键合并修复并自动递增版本号。\n` +
-                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并同步修正本地缓存' : ''}？`
-                    );
-                },
-                confirmDownloadClean: ({ bookId, totalClean, removedInvalid, correctedCount, newlyVerifiedCount }) => {
-                    return window.confirm(
-                        `题库校验结果可生成洁净实证版 (${bookId}.json)：\n` +
-                        `• 保留有效题数：${totalClean} 题\n` +
-                        `• 移除脏数据：${removedInvalid} 题\n` +
-                        `• 接口实测纠偏：${correctedCount} 题\n` +
-                        `• 新增实证满分标记：${newlyVerifiedCount} 题\n\n` +
-                        `是否立即下载修正后的 ${bookId}.json 并同步到本地缓存？`
+                        `\n下载后可直接用于分析或交给题库仓库 merge_bank.mjs 一键合并修复。\n` +
+                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并自动启用本地修复补丁' : ''}？`
                     );
                 }
             });

@@ -20,6 +20,7 @@ import {
 import {
     getBookMeta,
     loadBookBank,
+    checkRemoteBankUpdate,
     getCachedBookBank,
     importLocalBankJson,
     clearLocalBank
@@ -29,7 +30,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.4');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.5');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -507,6 +508,7 @@ async function runAutoLoop() {
 // ===========================================
 let metaFetchingKey = '';
 let bankFetchingId = '';
+const autoCheckedUpdateIds = new Set(); // 每次打开/刷新页面后对每本教程自动检查一次云端更新
 
 function setClearLocalBtnVisible(visible, localCount = 0) {
     const btn = document.getElementById('yun_bank_clear_local');
@@ -555,6 +557,24 @@ function renderBankStatusFromCache(bookId, bank) {
     }
 }
 
+async function triggerAutoRemoteUpdateCheck(bookId) {
+    if (!bookId || autoCheckedUpdateIds.has(bookId)) return;
+    autoCheckedUpdateIds.add(bookId);
+    try {
+        const res = await checkRemoteBankUpdate(bookId);
+        if (res?.updated && res.bank) {
+            renderBankStatusFromCache(bookId, res.bank);
+            if (!running && !busy) {
+                const verTip = res.prevVersion
+                    ? `${res.prevVersion} → ${res.newVersion || '新版'}`
+                    : (res.newVersion || '新版');
+                setMainStatus(`云端题库已自动更新 (${verTip})`);
+                setStepStatus(`当前共 ${res.bank.remoteCount} 题，已同步至本地缓存`);
+            }
+        }
+    } catch {}
+}
+
 async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
     if (!route || route.readerType === 'textbook' || !courseDetail) return null;
     const { bookId } = getBookMeta(courseDetail, route);
@@ -563,6 +583,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
         const cached = getCachedBookBank(bookId);
         if (cached) {
             renderBankStatusFromCache(bookId, cached);
+            triggerAutoRemoteUpdateCheck(bookId);
             return cached;
         }
         if (bankFetchingId === bookId) return null;
@@ -572,6 +593,12 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
     try {
         const bank = await loadBookBank(bookId, { forceRemote });
         renderBankStatusFromCache(bookId, bank);
+        if (forceRemote) {
+            autoCheckedUpdateIds.add(bookId);
+        } else {
+            // 首次打开或刷新页面时后台静默比对云端 index.json，有新版则自动热更新
+            triggerAutoRemoteUpdateCheck(bookId);
+        }
         return bank;
     } catch {
         setBankStatusText('题库拉取失败 · 自动转试错', false, bookId);
@@ -941,18 +968,8 @@ function mountPanel() {
                         `• 待删除脏数据：${removedInvalid} 题\n` +
                         `• 未实测/待查疑点：${unresolvedSuspects} 题\n` +
                         restoreLine +
-                        `\n下载后可直接交给题库仓库 merge_bank.mjs 一键合并修复并自动递增版本号。\n` +
-                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并同步修正本地缓存' : ''}？`
-                    );
-                },
-                confirmDownloadClean: ({ bookId, totalClean, removedInvalid, correctedCount, newlyVerifiedCount }) => {
-                    return window.confirm(
-                        `题库校验结果可生成洁净实证版 (${bookId}.json)：\n` +
-                        `• 保留有效题数：${totalClean} 题\n` +
-                        `• 移除脏数据：${removedInvalid} 题\n` +
-                        `• 接口实测纠偏：${correctedCount} 题\n` +
-                        `• 新增实证满分标记：${newlyVerifiedCount} 题\n\n` +
-                        `是否立即下载修正后的 ${bookId}.json 并同步到本地缓存？`
+                        `\n下载后可直接用于分析或交给题库仓库 merge_bank.mjs 一键合并修复。\n` +
+                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并自动启用本地修复补丁' : ''}？`
                     );
                 }
             });

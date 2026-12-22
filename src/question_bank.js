@@ -5,6 +5,8 @@ const REMOTE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;   // 云端题库本地缓存 1
 const REMOTE_404_TTL_MS = 60 * 60 * 1000;          // 未收录教程负缓存 1 小时（可手动点刷新跳过）
 
 const memoryBankCache = new Map(); // bookId -> compiled bank
+let sessionRemoteIndexCache = null; // 当前页面会话内缓存一次 index.json，刷新页面自动重新检查
+let sessionRemoteIndexPromise = null;
 
 async function gmGet(key, defVal = null) {
     try {
@@ -102,12 +104,12 @@ export function computeQuestionHash(q) {
     return fnv1aHex(parts.join('::'));
 }
 
-function getMirrorUrls(bookId) {
-    const rel = `banks/${encodeURIComponent(bookId)}.json`;
+function getMirrorUrlsForPath(rel, { bustCache = false } = {}) {
+    const qs = bustCache ? `?t=${Date.now()}` : '';
     return [
         {
             name: 'gh-proxy',
-            url: `https://v4.gh-proxy.org/https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+            url: `https://v4.gh-proxy.org/https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}${qs}`
         },
         {
             name: 'jsdelivr',
@@ -115,9 +117,14 @@ function getMirrorUrls(bookId) {
         },
         {
             name: 'github-raw',
-            url: `https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}`
+            url: `https://raw.githubusercontent.com/${BANK_REPO}/main/${rel}${qs}`
         }
     ];
+}
+
+function getMirrorUrls(bookId, opts = {}) {
+    const rel = `banks/${encodeURIComponent(bookId)}.json`;
+    return getMirrorUrlsForPath(rel, opts);
 }
 
 function fetchJsonUrl(url, timeoutMs = 10000) {
@@ -150,8 +157,8 @@ function fetchJsonUrl(url, timeoutMs = 10000) {
     });
 }
 
-async function fetchRemoteBankJson(bookId) {
-    const mirrors = getMirrorUrls(bookId);
+async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
+    const mirrors = getMirrorUrls(bookId, { bustCache });
     let notFoundCount = 0;
     let lastError = '';
 
@@ -159,7 +166,7 @@ async function fetchRemoteBankJson(bookId) {
         try {
             const res = await fetchJsonUrl(m.url, 10000);
             if (res.status === 200 && res.data && typeof res.data.questions === 'object') {
-                console.log(`[QuestionBank] 云端题库拉取成功 (${m.name}): bookId=${bookId}, count=${Object.keys(res.data.questions).length}`);
+                console.log(`[QuestionBank] 云端题库拉取成功 (${m.name}): bookId=${bookId}, ver=${res.data.bankVersion || '-'}, count=${Object.keys(res.data.questions).length}`);
                 return { ok: true, data: res.data, mirror: m.name };
             }
             if (res.status === 404) {
@@ -182,6 +189,47 @@ async function fetchRemoteBankJson(bookId) {
     };
 }
 
+// 轻量拉取题库仓库 index.json（<1KB），用于打开/刷新页面时自动检测云端是否有新版本
+async function fetchRemoteIndexJson({ force = false } = {}) {
+    if (!force && sessionRemoteIndexCache) return sessionRemoteIndexCache;
+    if (!force && sessionRemoteIndexPromise) return sessionRemoteIndexPromise;
+
+    sessionRemoteIndexPromise = (async () => {
+        const mirrors = getMirrorUrlsForPath('index.json', { bustCache: true });
+        for (const m of mirrors) {
+            try {
+                const res = await fetchJsonUrl(m.url, 8000);
+                if (res.status === 200 && res.data && typeof res.data.books === 'object') {
+                    sessionRemoteIndexCache = res.data;
+                    return res.data;
+                }
+            } catch {}
+        }
+        return null;
+    })();
+
+    try {
+        return await sessionRemoteIndexPromise;
+    } finally {
+        sessionRemoteIndexPromise = null;
+    }
+}
+
+function isRemoteMetaNewer(remoteMeta, cachedData) {
+    if (!remoteMeta || typeof remoteMeta !== 'object') return false;
+    if (!cachedData || typeof cachedData.questions !== 'object') return true;
+    const remoteVer = String(remoteMeta.bankVersion || '').trim();
+    const cachedVer = String(cachedData.bankVersion || '').trim();
+    if (remoteVer && remoteVer !== cachedVer) return true;
+    const remoteCount = Number(remoteMeta.questionCount) || 0;
+    const cachedCount = Number(cachedData.questionCount) || Object.keys(cachedData.questions).length;
+    if (remoteCount > 0 && remoteCount !== cachedCount) return true;
+    const remoteDate = String(remoteMeta.updatedAt || '').trim();
+    const cachedDate = String(cachedData.updatedAt || '').trim();
+    if (remoteDate && remoteDate !== cachedDate) return true;
+    return false;
+}
+
 function compileBank(bookId, remoteData, localData) {
     const byId = new Map();
     const byHash = new Map();
@@ -202,15 +250,19 @@ function compileBank(bookId, remoteData, localData) {
     };
 
     const hasRemote = !!(remoteData && typeof remoteData.questions === 'object' && Object.keys(remoteData.questions).length > 0);
-    const hasLocal = !!(localData && typeof localData.questions === 'object' && Object.keys(localData.questions).length > 0);
+    const localQCount = (localData && typeof localData.questions === 'object') ? Object.keys(localData.questions).length : 0;
+    const localRemovedIds = Array.isArray(localData?.removedQuestionIds) ? localData.removedQuestionIds.map(String) : [];
+    const hasLocal = localQCount > 0 || localRemovedIds.length > 0;
 
     if (hasRemote) {
+        const removedSet = new Set(localRemovedIds);
         for (const [qid, entry] of Object.entries(remoteData.questions)) {
+            if (removedSet.has(String(qid))) continue;
             putEntry(qid, entry, 'remote');
         }
     }
-    // 本地导入的题库优先级更高（覆盖同题或补充新题）
-    if (hasLocal) {
+    // 本地导入的题库/修复补丁优先级更高（覆盖同题或补充新题）
+    if (localQCount > 0) {
         for (const [qid, entry] of Object.entries(localData.questions)) {
             putEntry(qid, entry, 'local');
         }
@@ -225,7 +277,7 @@ function compileBank(bookId, remoteData, localData) {
     const localVersion = String(localData?.bankVersion || '').trim();
     const bankVersion = source === 'local'
         ? localVersion
-        : (source === 'remote' ? remoteVersion : (localVersion || remoteVersion));
+        : (remoteVersion || localVersion);
 
     return {
         bookId: String(bookId),
@@ -237,7 +289,7 @@ function compileBank(bookId, remoteData, localData) {
         source,
         count: byId.size,
         remoteCount: hasRemote ? Object.keys(remoteData.questions).length : 0,
-        localCount: hasLocal ? Object.keys(localData.questions).length : 0,
+        localCount: localQCount + localRemovedIds.length,
         byId,
         byHash
     };
@@ -267,7 +319,7 @@ export async function loadBookBank(bookId, { forceRemote = false } = {}) {
     if (cacheValid) {
         remoteData = cachedRemote.data || null;
     } else {
-        const fetched = await fetchRemoteBankJson(id);
+        const fetched = await fetchRemoteBankJson(id, { bustCache: forceRemote });
         if (fetched.ok && fetched.data) {
             remoteData = fetched.data;
             await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: false, data: fetched.data });
@@ -283,6 +335,59 @@ export async function loadBookBank(bookId, { forceRemote = false } = {}) {
     const compiled = compileBank(id, remoteData, localData);
     memoryBankCache.set(id, compiled);
     return compiled;
+}
+
+// 打开/刷新页面时轻量比对 index.json，发现云端新版本或新收录教程时自动拉取更新
+export async function checkRemoteBankUpdate(bookId, { forceIndex = false } = {}) {
+    const id = String(bookId || '').trim();
+    if (!id) return { checked: false, updated: false, bank: null };
+
+    const indexData = await fetchRemoteIndexJson({ force: forceIndex });
+    if (!indexData || typeof indexData.books !== 'object') {
+        return { checked: false, updated: false, bank: memoryBankCache.get(id) || null };
+    }
+
+    const remoteMeta = indexData.books[id];
+    const localData = await gmGet(`bank_local_${id}`, null);
+    const cachedRemote = await gmGet(`bank_remote_${id}`, null);
+    const now = Date.now();
+
+    if (!remoteMeta) {
+        if (!cachedRemote?.data) {
+            await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: true, data: null });
+        }
+        return { checked: true, updated: false, notFound: true, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
+    }
+
+    if (!isRemoteMetaNewer(remoteMeta, cachedRemote?.data)) {
+        // 云端已是最新版，顺手续期缓存时间戳
+        if (cachedRemote?.data) {
+            await gmSet(`bank_remote_${id}`, { ...cachedRemote, fetchedAt: now });
+        }
+        return { checked: true, updated: false, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
+    }
+
+    const prevVersion = String(cachedRemote?.data?.bankVersion || '').trim();
+    const targetVersion = String(remoteMeta.bankVersion || '').trim();
+    console.log(`[QuestionBank] 检测到云端题库有更新 (${id}): ${prevVersion || '无/旧版'} → ${targetVersion || '新版'}，正在自动拉取...`);
+
+    const fetched = await fetchRemoteBankJson(id, { bustCache: true });
+    if (fetched.ok && fetched.data) {
+        await gmSet(`bank_remote_${id}`, { fetchedAt: now, notFound: false, data: fetched.data });
+        const compiled = compileBank(id, fetched.data, localData);
+        memoryBankCache.set(id, compiled);
+        const newVersion = String(fetched.data.bankVersion || targetVersion || '').trim();
+        console.log(`[QuestionBank] 云端题库自动更新完成 (${id}): ${newVersion || '已更新'} (${compiled.remoteCount} 题)`);
+        return {
+            checked: true,
+            updated: true,
+            prevVersion,
+            newVersion,
+            bank: compiled
+        };
+    }
+
+    return { checked: true, updated: false, bank: memoryBankCache.get(id) || compileBank(id, cachedRemote?.data || null, localData) };
 }
 
 export function getCachedBookBank(bookId) {
@@ -375,6 +480,7 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
 
     const existing = await gmGet(`bank_local_${bookId}`, null);
     const mergedQuestions = { ...(existing?.questions || {}) };
+    const removedSet = new Set(Array.isArray(existing?.removedQuestionIds) ? existing.removedQuestionIds.map(String) : []);
     let importedCount = 0;
     let addedCount = 0;
     let removedCount = 0;
@@ -384,6 +490,9 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
             const k = String(rid);
             if (mergedQuestions[k]) {
                 delete mergedQuestions[k];
+            }
+            if (!removedSet.has(k)) {
+                removedSet.add(k);
                 removedCount += 1;
             }
         }
@@ -391,6 +500,7 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
 
     for (const [qid, entry] of Object.entries(parsed.questions || {})) {
         if (!entry || entry.answer === undefined || entry.answer === null || entry.answer === '') continue;
+        removedSet.delete(String(qid));
         if (!mergedQuestions[qid]) addedCount += 1;
         mergedQuestions[qid] = {
             type: entry.type || '',
@@ -407,12 +517,14 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
     }
 
     const resolvedVersion = String(parsed.bankVersion || parsed.baseBankVersion || existing?.bankVersion || '').trim();
+    const removedList = Array.from(removedSet).sort((a, b) => Number(a) - Number(b));
     const saved = {
         schemaVersion: 1,
         bookId,
         bookTitle: String(parsed.bookTitle || existing?.bookTitle || '').trim(),
         questionBankId: Number(parsed.questionBankId || existing?.questionBankId) || 0,
         ...(resolvedVersion ? { bankVersion: resolvedVersion } : {}),
+        ...(removedList.length ? { removedQuestionIds: removedList } : {}),
         updatedAt: new Date().toISOString().slice(0, 10),
         questionCount: Object.keys(mergedQuestions).length,
         questions: mergedQuestions
