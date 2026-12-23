@@ -1,3 +1,4 @@
+import { currentSignal, panelClosed, checkNotStopped, scopedFetch, fetchBinaryWithFallback } from './task';
 import { user_config } from './config';
 import { sleep } from './utils';
 
@@ -96,7 +97,7 @@ function handleNewApiResponse(url, responseText) {
     }
 }
 
-export function initHook() {
+export function initHook(isLegacyTaskRunning = () => false) {
     if (pageWin.__YUN_HOOK_INITED__) return;
     pageWin.__YUN_HOOK_INITED__ = true;
 
@@ -168,6 +169,7 @@ export function initHook() {
 
                 this.addEventListener('load', () => {
                     try {
+                        if (panelClosed) return;
                         if (this.status !== 200) return;
                         if (this.responseType && this.responseType !== 'text') return;
                         const text = this.responseText;
@@ -197,7 +199,7 @@ export function initHook() {
 
             setRequestHeader(name, value) {
                 try {
-                    if (this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
+                    if (!panelClosed && this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
                         const lower = String(name || '').toLowerCase();
                         if (lower.includes('token') || lower === 'x-client-trace-id' || lower === 'authorization') {
                             runtimeCache.authHeaders[name] = value;
@@ -233,7 +235,7 @@ export function initHook() {
             }
 
             send(data) {
-                if (this._yunBypass || !this._yunIsLegacyChivox) {
+                if (this._yunBypass || !this._yunIsLegacyChivox || panelClosed || !isLegacyTaskRunning()) {
                     return super.send(data);
                 }
                 // 旧版清华社 Chivox 语音回放兼容
@@ -242,31 +244,29 @@ export function initHook() {
                         if (!this._doingTopic) return;
                         const topic = this._doingTopic;
                         this._doingTopic = undefined;
-                        fetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
-                            .then((r) => r.json())
+                        const signal = currentSignal();
+                        scopedFetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
+                            .then((r) => { checkNotStopped(signal); return r.json(); })
                             .then((response) => {
+                                checkNotStopped(signal);
                                 const audioUrl = response?.data?.PlayAuth;
                                 if (!audioUrl) return;
                                 const onBuf = async (buf) => {
                                     for (let i = 0; i < buf.byteLength; i += 3840) {
+                                        checkNotStopped(signal);
                                         super.send(buf.slice(i, i + 3840));
-                                        await sleep(40);
+                                        await sleep(40, signal);
                                     }
+                                    checkNotStopped(signal);
                                     super.send(new ArrayBuffer(0));
                                 };
-                                if (typeof GM_xmlhttpRequest === 'function') {
-                                    GM_xmlhttpRequest({
-                                        method: 'GET',
-                                        url: audioUrl,
-                                        responseType: 'arraybuffer',
-                                        onload: (e) => { if (e.status === 200) onBuf(e.response); },
-                                        onerror: () => super.send(new ArrayBuffer(0))
-                                    });
-                                } else {
-                                    fetch(audioUrl).then((r) => r.arrayBuffer()).then(onBuf).catch(() => super.send(new ArrayBuffer(0)));
-                                }
+                                return fetchBinaryWithFallback(audioUrl).then(onBuf);
                             })
-                            .catch(() => super.send(new ArrayBuffer(0)));
+                            .catch(() => {
+                                if (!signal.aborted && !panelClosed) {
+                                    try { super.send(new ArrayBuffer(0)); } catch {}
+                                }
+                            });
                         return;
                     }
                     if (typeof data === 'string') {

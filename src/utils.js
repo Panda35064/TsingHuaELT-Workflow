@@ -1,3 +1,5 @@
+import { checkNotStopped, sleep } from './task';
+import { user_config } from './config';
 export function input_in(e, txt) {
     if (!e) return;
     if (e.type === 'textarea' || e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {
@@ -139,14 +141,12 @@ const phrases = [
 ];
 
 const RANDOM_VOCABULARY_SET = new Set(vocabulary);
-const RANDOM_PHRASE_SET = new Set(phrases);
 
 const getRanWord = () => vocabulary[Math.floor(Math.random() * vocabulary.length)];
-const getRanPhrase = () => phrases[Math.floor(Math.random() * phrases.length)];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // 兼容旧版 Angular 页面提交/重试按钮
 const click_btn = async () => {
+    checkNotStopped();
+    if (!user_config.autotryerr) throw new Error('旧版自动试错已关闭，已取消按钮操作');
     const retryBtns = Array.from(document.querySelectorAll('button.wy-btn.ng-star-inserted'));
     const retry = retryBtns.find((b) => (b.textContent || '').includes('Retry'));
     if (retry) {
@@ -163,4 +163,4 @@ const click_btn = async () => {
     await sleep(2000);
 };
 
-export { RANDOM_VOCABULARY_SET, RANDOM_PHRASE_SET, getRanWord, getRanPhrase, sleep, click_btn };
+export { RANDOM_VOCABULARY_SET, phrases, getRanWord, sleep, click_btn };

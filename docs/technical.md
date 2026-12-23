@@ -6,6 +6,7 @@
 
 ```text
 src/
+  task.js                     任务取消、计时器和网络请求清理
   wk_v2.js                    入口文件、原生悬浮面板、SPA 路由监听与循环调度
   new_solver.js               新版 24 种题型求解器、整书导出、媒体记录与翻页控制
   question_bank.js            统一教程 ID 识别、GitHub 多源题库拉取、本地导入与指纹兜底匹配
@@ -55,11 +56,19 @@ cd TsingHuaELT-Workflow
 
 npm install --legacy-peer-deps
 npm run build
+npm test
 ```
 
 构建产物输出至 `dist/main.user.js` 与 `dist/main.meta.js`。
 
 ## 📋 更新记录
+
+### v0.6.7
+
+- 单页和连续任务共用停止逻辑。关闭面板时清理轮询、计时器和挂起的请求，已送达服务器的请求无法撤回。
+- 客观题试错受开关控制。缺少主观题答案时暂停，不再随机填写预设短句。校验题库只读，按需下载本地核对报告。
+- 本次提交存在错题或缺失判分时暂停核对。主观题和口语题区分提交状态与判分状态。
+- 「音视频/文本」同步控制文本、双语页、附件和媒体上报。离线回归测试使用模拟页面和回执，不连接课程服务。
 
 ### v0.6.6
 1. **彻底修复虚拟桌面/后台挂机 Chivox 发送音频超时（45s）**：将 Chivox WebSocket 分批发送音频的调度从链式 `setTimeout` 改为 `MessageChannel` 宏任务，彻底免疫 Chromium 在 `visibility=hidden` 超过 5 分钟后的 5 层嵌套定时器 60 秒强力节流（Intensive Wake Up Throttling），同时保留网络拥塞时的背压退让。

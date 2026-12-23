@@ -1,11 +1,12 @@
+import { currentSignal } from './task';
 import {submitDelay, inputDelay, user_config} from './config'
-import {input_in, dragTo, getRanWord, getRanPhrase, sleep, click_btn} from './utils'
+import {input_in, dragTo, getRanWord, sleep, click_btn} from './utils'
 
 // 填空题
 export async function doTianKone() {
     let inputs = $('.lib-fill-blank-do-input-left');
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         // 先填写随机单词，获得答案
@@ -82,8 +83,11 @@ export async function doReadRepeat() {
             $(e).find('img[title="录音"],img[title="停止"]').click();
         }
         
-        setTimeout(()=>{click_record(div);}, sum_record*7000);
-        setTimeout(()=>{click_record(div);}, 5000 + sum_record*7000);
+        const signal = currentSignal();
+        const pending = [0, 5000].map(offset => setTimeout(() => {
+            if (!signal.aborted && signal === currentSignal()) click_record(div);
+        }, offset + sum_record * 7000));
+        signal.addEventListener('abort', () => pending.forEach(id => clearTimeout(id)), { once: true });
         sum_record ++;
     });
     await sleep(2000 + sum_record*7000)
@@ -93,7 +97,7 @@ export async function doReadRepeat() {
 export async function doSingleChoose() {
     let answer_map = {'A':0, 'B':1, 'C':2, 'D':3, 'E':4, 'F':5}
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.lib-single-item-img img').click()
@@ -137,7 +141,7 @@ export async function doSingleChoose() {
 // 下拉选择题
 export async function doDropChoose() {
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.ant-select-dropdown-menu-item').click();
@@ -191,23 +195,12 @@ export async function doRolePlay() {
     await sleep(120000);
 }
 
-// 听力/图片填空
-export async function doListenImgAnswer() {
-    let inputs = $('.lib-textarea-container, .img-blank-answer');
-    $.each(inputs, function(i,item){
-        input_in(item, getRanPhrase());
-    });
-    
-    await setStatus(`答题：等待提交`);
-    await sleep(inputDelay());
-}
-
 // 托块
 export async function doDrag() {
     let answerbox = $('.lib-drag-answer-list');
     let boxes = $('.lib-drag-box');
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         for(let i=0;i<answerbox.length;i++) {
@@ -278,17 +271,22 @@ export async function doVideo() {
         console.error('yunPlayer is undefined!');
         return;
     }
-    player.play();
-    await sleep(1000);
-    player.seek(player.getDuration() - 5);
-    await sleep(8000);
+    const signal = currentSignal();
+    const pause = () => { try { player.pause?.(); } catch {} };
+    signal.addEventListener('abort', pause, { once: true });
+    try {
+        player.play();
+        await sleep(1000);
+        player.seek(player.getDuration() - 5);
+        await sleep(8000);
+    } finally { signal.removeEventListener('abort', pause); }
 }
 
 // 多选
 export async function doMutiChoose() {
     let answer_map = {'A':0, 'B':1, 'C':2, 'D':3, 'E':4, 'F':5, 'G':6, 'H':7, 'I':8, 'J':9}
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         // 随机选择以获得正确答案
@@ -346,7 +344,7 @@ export async function doTF() {
         columnsNum++;
     })
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.lib-judge-radio').each((i,item)=>{

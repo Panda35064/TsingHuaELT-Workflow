@@ -1,3 +1,4 @@
+import { checkNotStopped, panelClosed, openTaskScope, cancelTaskScope, releaseTaskScope, closePanelScope } from './task';
 import { sleep, extendConsole, click_btn } from './utils';
 import { initHook, runtimeCache } from './hook';
 import { getCourseDetail, getTextbookDetail } from './elt_api';
@@ -30,7 +31,7 @@ import yun_css from './assets/yun.css.txt';
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.6');
+    (typeof __SCRIPT_VERSION__ !== 'undefined' ? __SCRIPT_VERSION__ : '0.6.7');
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -80,12 +81,14 @@ async function deleteValueCompat(key) {
 }
 
 function setMainStatus(text) {
+    if (panelClosed) return;
     const el = document.getElementById('yun_status');
     if (el) el.textContent = String(text || '');
     console.log('[Yun]', text);
 }
 
 function setStepStatus(text) {
+    if (panelClosed) return;
     const el = document.getElementById('dom_status');
     if (el) el.textContent = String(text || '');
     if (text) console.log('[~]', text);
@@ -114,6 +117,17 @@ async function doLegacyTopic() {
         setMainStatus('当前题型：' + t);
     };
 
+    checkNotStopped();
+    const legacyFreeText = $('.lib-textarea-container, .img-blank-answer').length > 0;
+    const legacyMedia = $('#J_prismPlayer').length > 0;
+    const hasLegacyQuestion = $('.lib-oral-container-top, .lib-fill-blank-do-input-left, .lib-single-item-img, .lib-role-select-item, .ant-select-dropdown-menu-item, .lib-drag-box, .lib-judge-radio, img[title="录音"]').length > 0;
+    if (legacyFreeText || (!user_config.autotryerr && (!legacyMedia || hasLegacyQuestion))) {
+        setMainStatus('旧版题目需要手动核对，已暂停');
+        setStepStatus(legacyFreeText ? '没有可核验的文本答案' : '自动试错已关闭，未点击重试或提交');
+        return 'manual';
+    }
+    if (legacyMedia && !user_config.autodo.includes('auto_video')) return false;
+
     if (user_config.redo) {
         await DOM.setStatus('重做：准备中');
         await sleep(submitDelay());
@@ -123,16 +137,13 @@ async function doLegacyTopic() {
     }
 
     if ($('.wy-course-btn-right').text().indexOf('Submit') === -1 && $('#J_prismPlayer').length === 0) {
-        setMainStatus('当前题目已完成');
+        setMainStatus('旧版页面没有可用的提交按钮');
         return false;
     }
 
     if ($('img[title="录音"]').length !== 0 && user_config.autodo.includes('auto_luyin')) {
         await setTixing('录音');
         await DOM.doReadRepeat();
-    } else if ($('.lib-textarea-container, .img-blank-answer').length !== 0 && user_config.autodo.includes('auto_lytk')) {
-        await setTixing('听力/图片填空');
-        await DOM.doListenImgAnswer();
     } else if ($('.lib-fill-blank-do-input-left').length !== 0 && user_config.autodo.includes('auto_tiankong')) {
         await setTixing('填空');
         await DOM.doTianKone();
@@ -156,7 +167,7 @@ async function doLegacyTopic() {
         await DOM.doVideo();
         await sleep(user_config.delay);
         return true;
-    } else if ($('.lib-judge-radio').length !== 0) {
+    } else if ($('.lib-judge-radio').length !== 0 && user_config.autodo.includes('auto_panduan')) {
         await setTixing('判断类题型');
         await DOM.doTF();
     } else {
@@ -175,6 +186,45 @@ async function doLegacyTopic() {
 let running = false;
 let busy = false;
 let panelMounted = false;
+
+let watchTimer = null;
+
+function beginTask() {
+    if (busy || panelClosed) return false;
+    openTaskScope();
+    running = busy = true;
+    setButtonsState({ isRunning: true, isBusy: true });
+    return true;
+}
+
+function finishTask() {
+    const stopped = releaseTaskScope();
+    running = busy = false;
+    setButtonsState({ isRunning: false, isBusy: false });
+    if (stopped && !panelClosed) {
+        setMainStatus('任务已停止');
+        setStepStatus('已发出的请求可能已生效，请核对记录');
+    }
+}
+
+function stopTask() {
+    running = false;
+    cancelTaskScope();
+    if (busy && !panelClosed) {
+        setMainStatus('正在停止…');
+        setStepStatus('取消等待和后续操作');
+        const btn = document.getElementById('yun_start');
+        if (btn) btn.disabled = true;
+    }
+}
+
+function closePanel(panel) {
+    closePanelScope();
+    stopTask();
+    if (watchTimer !== null) clearInterval(watchTimer);
+    watchTimer = null;
+    panel.style.display = 'none';
+}
 
 function shouldStop() {
     return !running;
@@ -227,33 +277,21 @@ async function waitDelayWithCountdown(ms) {
 }
 
 async function runSinglePage() {
-    if (busy) return;
-    busy = true;
-    running = true;
-    setButtonsState({ isRunning: false, isBusy: true });
+    if (!beginTask()) return;
 
     try {
         if (isNewReaderPage()) {
             const res = await doNewPage({
                 onMainStatus: setMainStatus,
                 onStepStatus: setStepStatus,
-                shouldStop: () => false,
+                shouldStop,
                 refreshUi: true
             });
+            checkNotStopped();
             updateMetaDisplay(res?.courseDetail);
-            if (res.ok) {
-                if (res.doneCount > 0) {
-                    setMainStatus(`当前页已完成（完成 ${res.doneCount} 题）`);
-                } else if (res.alreadyDoneCount > 0) {
-                    setMainStatus('当前页题目均已完成');
-                }
-                setStepStatus('');
-            } else if (res.reason === 'skipped') {
-                setMainStatus('当前页题型未勾选，已跳过');
-            }
         } else if (isLegacyCoursePage()) {
             const ok = await doLegacyTopic();
-            if (ok) setMainStatus('Done!');
+            if (ok === true) setMainStatus('旧版操作已结束，请在课程页面核对结果');
         } else {
             setMainStatus('请先进入“课程学习”页面后再点答题');
             setStepStatus('在我的课程中点击“课程学习”→“继续学习”');
@@ -267,17 +305,12 @@ async function runSinglePage() {
             setStepStatus(err?.message || String(err));
         }
     } finally {
-        running = false;
-        busy = false;
-        setButtonsState({ isRunning: false, isBusy: false });
+        finishTask();
     }
 }
 
 async function runAutoLoop() {
-    if (busy) return;
-    busy = true;
-    running = true;
-    setButtonsState({ isRunning: true, isBusy: true });
+    if (!beginTask()) return;
 
     try {
         if (isNewReaderPage()) {
@@ -332,7 +365,7 @@ async function runAutoLoop() {
                     }
                     if (first) {
                         if (first.allDone) {
-                            setMainStatus('全部学习点均已完成！');
+                            setMainStatus('目录未显示待学节点，请核对成绩');
                             setStepStatus('如需重新作答，请勾选「重做已完成题目」');
                             return;
                         }
@@ -361,6 +394,7 @@ async function runAutoLoop() {
                 }
             }
 
+            checkNotStopped();
             while (running) {
                 const prevCatalogId = getActiveCatalogId();
                 updateMetaDisplay(courseDetail);
@@ -371,6 +405,7 @@ async function runAutoLoop() {
                     shouldStop,
                     refreshUi: false
                 });
+                checkNotStopped();
                 if (res?.courseDetail) courseDetail = res.courseDetail;
                 updateMetaDisplay(courseDetail);
                 if (prevCatalogId) visitedCatalogIds.add(prevCatalogId);
@@ -381,13 +416,7 @@ async function runAutoLoop() {
                     setStepStatus('');
                     break;
                 }
-                if (!res.ok && res.reason === 'course-ended') {
-                    break;
-                }
-                if (!res.ok && res.reason === 'skipped' && user_config.autostop) {
-                    setMainStatus('遇到未勾选题型，已按设置停止');
-                    break;
-                }
+                if (!res.ok && (res.reason !== 'skipped' || user_config.autostop)) break;
 
                 // 挂机延时（增加学习时长 + 防止 429 限频）
                 const delayMs = res.doneCount > 0 || res.skippedCount > 0
@@ -438,7 +467,7 @@ async function runAutoLoop() {
                             } else {
                                 setMainStatus(nextUnfinished.hasExcludedUnfinished
                                     ? '已遍历全部未学节点（部分未勾选题型已跳过）'
-                                    : '全部未学节点已完成！');
+                                    : '目录遍历结束，请核对成绩');
                                 setStepStatus('');
                                 break;
                             }
@@ -448,12 +477,13 @@ async function runAutoLoop() {
                     }
                 }
 
+                checkNotStopped();
                 if (!handledJump) {
                     setStepStatus('正在切换下一页...');
                     const nav = await goToNextPage(prevCatalogId, shouldStop);
                     if (!nav.ok) {
                         if (nav.reason === 'last-page') {
-                            setMainStatus('已到达最后一页，全部完成！');
+                            setMainStatus('已到最后一页，请核对成绩');
                             setStepStatus('');
                         } else if (nav.reason === 'locked') {
                             setMainStatus('下一页尚未解锁，已暂停');
@@ -472,6 +502,7 @@ async function runAutoLoop() {
         } else if (isLegacyCoursePage()) {
             while (running) {
                 const ok = await doLegacyTopic();
+                if (ok === 'manual') break;
                 if (!ok && user_config.autostop) {
                     setMainStatus('不支持当前题型，已停止');
                     break;
@@ -497,9 +528,7 @@ async function runAutoLoop() {
             setStepStatus(err?.message || String(err));
         }
     } finally {
-        running = false;
-        busy = false;
-        setButtonsState({ isRunning: false, isBusy: false });
+        finishTask();
     }
 }
 
@@ -553,11 +582,12 @@ function renderBankStatusFromCache(bookId, bank) {
     } else if (bank.source === 'remote') {
         setBankStatusText(`云端题库${verPart} · ${bank.count} 题`, true, bookId);
     } else {
-        setBankStatusText('暂无题库 · 答题自动转试错', false, bookId);
+        setBankStatusText('暂无题库 · 请核对试错设置', false, bookId);
     }
 }
 
 async function triggerAutoRemoteUpdateCheck(bookId) {
+    if (panelClosed) return;
     if (!bookId || autoCheckedUpdateIds.has(bookId)) return;
     autoCheckedUpdateIds.add(bookId);
     try {
@@ -576,6 +606,7 @@ async function triggerAutoRemoteUpdateCheck(bookId) {
 }
 
 async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
+    if (panelClosed) return;
     if (!route || route.readerType === 'textbook' || !courseDetail) return null;
     const { bookId } = getBookMeta(courseDetail, route);
     if (!bookId) return null;
@@ -601,7 +632,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
         }
         return bank;
     } catch {
-        setBankStatusText('题库拉取失败 · 自动转试错', false, bookId);
+        setBankStatusText('题库拉取失败，请核对设置', false, bookId);
         return null;
     } finally {
         if (bankFetchingId === bookId) bankFetchingId = '';
@@ -609,6 +640,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
 }
 
 function updateMetaDisplay(courseDetail) {
+    if (panelClosed) return;
     const badge = document.getElementById('yun_mode_badge');
     const route = parseReaderRoute();
     if (route) {
@@ -649,6 +681,7 @@ function updateMetaDisplay(courseDetail) {
 }
 
 function updatePanelVisibility() {
+    if (panelClosed) return;
     const panel = document.getElementById('yun_panel_root');
     if (!panel) return;
     const onReader = isNewReaderPage() || isLegacyCoursePage();
@@ -747,6 +780,7 @@ function syncUiToConfig() {
 }
 
 function mountPanel() {
+    if (panelClosed) return;
     if (panelMounted || document.getElementById('yun_panel_root')) return;
     if (!document.body) return;
     panelMounted = true;
@@ -766,7 +800,7 @@ function mountPanel() {
             </div>
             <div class="yun-header-actions">
                 <button type="button" id="yun_toggle" class="yun-icon-btn" title="折叠/展开">—</button>
-                <button type="button" id="yun_close" class="yun-icon-btn" title="隐藏窗口">×</button>
+                <button type="button" id="yun_close" class="yun-icon-btn" title="停止并关闭，刷新页面可重新打开">×</button>
             </div>
         </div>
         <div class="yun-body">
@@ -783,11 +817,11 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="auto_lytk">图填/写作</label>
                 <label class="yun-check"><input type="checkbox" id="auto_luyin">跟读/口语</label>
                 <label class="yun-check"><input type="checkbox" id="auto_roleplay">角色扮演</label>
-                <label class="yun-check"><input type="checkbox" id="auto_video">音视频/文本</label>
+                <label class="yun-check" title="包括双语页和附件"><input type="checkbox" id="auto_video">音视频/文本</label>
             </div>
             <div class="yun-section-title">设置</div>
             <div class="yun-settings-list">
-                <label class="yun-check"><input type="checkbox" id="set_tryerr">自动试错获取答案</label>
+                <label class="yun-check"><input type="checkbox" id="set_tryerr">允许客观题试错</label>
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
@@ -810,7 +844,7 @@ function mountPanel() {
                 <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
                 <div class="yun-bank-actions">
                     <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并质检下载 JSON">导出题库</button>
-                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只读交叉核验当前题库，疑点题可自主确认是否提交实测">校验题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只比对已有记录，可下载报告，不会提交答案">校验题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
                     <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
@@ -877,15 +911,21 @@ function mountPanel() {
     });
     document.addEventListener('mouseup', () => { dragging = false; });
 
-    // 折叠与隐藏
+    // 折叠仅收起面板，关闭会停止当前任务。
     document.getElementById('yun_toggle').addEventListener('click', () => {
         panel.dataset.userToggled = '1';
         const collapsed = panel.classList.toggle('yun-collapsed');
         document.getElementById('yun_toggle').textContent = collapsed ? '+' : '—';
     });
     document.getElementById('yun_close').addEventListener('click', () => {
-        panel.style.display = 'none';
+        closePanel(panel);
     });
+
+    for (const id of ['auto_video', 'set_tryerr']) {
+        document.getElementById(id).addEventListener('change', e => {
+            if (running && !e.target.checked) stopTask();
+        });
+    }
 
     // 答题模式切换（支持运行中实时生效）
     document.querySelectorAll('input[name="yun_answer_mode"]').forEach((radio) => {
@@ -900,10 +940,7 @@ function mountPanel() {
 
     // 题库工具：导出整书答案 / 本地导入 JSON / 刷新云端题库
     document.getElementById('yun_bank_export').addEventListener('click', async () => {
-        if (busy) return;
-        busy = true;
-        running = true;
-        setButtonsState({ isRunning: true, isBusy: true });
+        if (!beginTask()) return;
         try {
             await exportCourseQuestionBank({
                 onMainStatus: setMainStatus,
@@ -920,62 +957,23 @@ function mountPanel() {
                 setStepStatus(err?.message || String(err));
             }
         } finally {
-            running = false;
-            busy = false;
-            setButtonsState({ isRunning: false, isBusy: false });
+            finishTask();
         }
     });
 
-    // 题库校验（阶段 1 纯只读核验 → 阶段 2 若有疑点题由用户确认是否接口实测 → 可选导出洁净版 JSON）
+    // 只读核对，可选下载本地报告。
     document.getElementById('yun_bank_verify').addEventListener('click', async () => {
-        if (busy) return;
-        busy = true;
-        running = true;
-        setButtonsState({ isRunning: true, isBusy: true });
+        if (!beginTask()) return;
         try {
             await verifyCourseQuestionBank({
                 onMainStatus: setMainStatus,
                 onStepStatus: setStepStatus,
                 shouldStop,
-                confirmLiveProbe: ({ bookId, learnMode, verifiedCount, suspectCount, invalidCount, blockCount, sampleItems }) => {
-                    const preview = sampleItems
-                        .map((x) => `  • #${x.qid} (${x.type})：${x.reason}`)
-                        .join('\n');
-                    const more = suspectCount > sampleItems.length ? `\n  ... 等共 ${suspectCount} 道疑点题` : '';
-                    const modeWarn = learnMode === 2
-                        ? '\n⚠️ 注意：当前为闯关模式，提交实测会触发该章重闯接口，请谨慎确认！\n'
-                        : '';
-                    return window.confirm(
-                        `只读校验已完成：\n` +
-                        `• 已实证通过：${verifiedCount} 题\n` +
-                        `• 明确脏数据：${invalidCount} 题（将在修复补丁中删除）\n` +
-                        `• 疑点题目：${suspectCount} 题（涉及 ${blockCount} 个习题块）\n\n` +
-                        `疑点示例：\n${preview}${more}\n${modeWarn}\n` +
-                        `是否对这 ${suspectCount} 道疑点题提交接口进行实测验证？\n` +
-                        `• 若实测判错，脚本会自动拿回真答案并立即帮账号改回满分\n` +
-                        `• 核查完毕后可导出 patch_${bookId}.json 合并修复仓库题库\n` +
-                        `（点「取消」则不发任何提交请求，仅保留只读结果）`
-                    );
-                },
-                confirmDownloadPatch: ({ bookId, bankVersion, correctedCount, removedInvalid, unresolvedSuspects, restoredQuestionCount, failedRestoreCount }) => {
-                    const verTip = bankVersion ? `（基于 ${bankVersion}）` : '';
-                    const restoreLine = restoredQuestionCount > 0
-                        ? `• 已自动恢复账号满分：${restoredQuestionCount} 题${failedRestoreCount > 0 ? `（另有 ${failedRestoreCount} 题待手动核查）` : ''}\n`
-                        : '';
-                    return window.confirm(
-                        `题库核查完成${verTip}，可导出疑点/错题修复补丁 (patch_${bookId}.json)：\n` +
-                        `• 实测纠偏题数：${correctedCount} 题\n` +
-                        `• 待删除脏数据：${removedInvalid} 题\n` +
-                        `• 未实测/待查疑点：${unresolvedSuspects} 题\n` +
-                        restoreLine +
-                        `\n下载后可直接用于分析或交给题库仓库 merge_bank.mjs 一键合并修复。\n` +
-                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并自动启用本地修复补丁' : ''}？`
-                    );
-                }
+                confirmDownloadReport: report => window.confirm(
+                    `只读校验结果\n匹配 ${report.verifiedCount} 题，疑点 ${report.suspectCount} 题，异常 ${report.invalidCount} 题。\n` +
+                    `未收录 ${report.missingInBankCount} 题，读取失败 ${report.unreadableCount} 处。\n没有提交答案或修改题库。是否下载核对报告？`
+                )
             });
-            const route = parseReaderRoute();
-            const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
-            if (detail && route) await ensureBankStatusLoaded(detail, route, false);
         } catch (err) {
             if (err?.message === 'STOPPED') {
                 setMainStatus('已手动停止校验');
@@ -986,9 +984,7 @@ function mountPanel() {
                 setStepStatus(err?.message || String(err));
             }
         } finally {
-            running = false;
-            busy = false;
-            setButtonsState({ isRunning: false, isBusy: false });
+            finishTask();
         }
     });
 
@@ -1006,6 +1002,7 @@ function mountPanel() {
             const route = parseReaderRoute();
             const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
             const currentBookId = detail ? getBookMeta(detail, route).bookId : '';
+            if (panelClosed) return;
             const res = await importLocalBankJson(text, currentBookId);
             if (res.matchesCurrentBook && detail && route) {
                 await ensureBankStatusLoaded(detail, route, false);
@@ -1044,7 +1041,7 @@ function mountPanel() {
             } else {
                 const { bookId } = getBookMeta(detail, route);
                 setMainStatus('云端暂未收录本教程题库');
-                setStepStatus(`教程ID ${bookId} · 答题时将自动回退试错模式`);
+                setStepStatus(`教程 ID ${bookId}，缺题处理以试错设置为准`);
             }
         } catch (err) {
             setMainStatus('刷新云端题库失败');
@@ -1070,9 +1067,10 @@ function mountPanel() {
         }
         const cached = getCachedBookBank(bookId);
         const localCount = cached?.localCount || 0;
+        if (panelClosed) return;
         const ok = window.confirm(
             `确定清空当前教程（${bookId}）的本地题库缓存${localCount ? `（共 ${localCount} 题）` : ''}吗？\n\n` +
-            `清空后将恢复仅使用 GitHub 云端题库（未收录时自动回退试错模式）。`
+            `清空后只保留云端来源。缺题处理以试错设置为准。`
         );
         if (!ok) return;
 
@@ -1086,7 +1084,7 @@ function mountPanel() {
                 const verStr = bank.bankVersion ? ` ${bank.bankVersion}` : '';
                 setStepStatus(`当前仅走云端题库${verStr}（${bank.count} 题）`);
             } else {
-                setStepStatus('云端暂未收录本教程，答题自动回退试错');
+                setStepStatus('云端暂未收录本教程，请核对设置');
             }
         } catch (err) {
             console.error('[QuestionBank] 清空本地题库失败:', err);
@@ -1130,11 +1128,7 @@ function mountPanel() {
     });
     document.getElementById('yun_start').addEventListener('click', () => {
         if (running) {
-            running = false;
-            setMainStatus('正在停止...');
-            setStepStatus('等待当前步骤安全结束');
-            const startBtn = document.getElementById('yun_start');
-            if (startBtn) startBtn.disabled = true;
+            stopTask();
         } else {
             syncUiToConfig();
             runAutoLoop();
@@ -1146,13 +1140,15 @@ function mountPanel() {
 }
 
 function setupSpaWatcher() {
+    if (panelClosed) return;
     let lastHref = location.href;
     const onRouteChange = () => {
+        if (panelClosed) return;
         if (location.href !== lastHref) {
             lastHref = location.href;
             // 若页面跳转离开阅读器则停止自动循环
             if (running && !isNewReaderPage() && !isLegacyCoursePage()) {
-                running = false;
+                stopTask();
             }
         }
         mountPanel();
@@ -1165,18 +1161,18 @@ function setupSpaWatcher() {
         const origReplace = pageWin.history.replaceState;
         pageWin.history.pushState = function (...args) {
             const ret = origPush.apply(this, args);
-            setTimeout(onRouteChange, 150);
+            !panelClosed && setTimeout(onRouteChange, 150);
             return ret;
         };
         pageWin.history.replaceState = function (...args) {
             const ret = origReplace.apply(this, args);
-            setTimeout(onRouteChange, 150);
+            !panelClosed && setTimeout(onRouteChange, 150);
             return ret;
         };
     } catch {}
 
-    window.addEventListener('popstate', () => setTimeout(onRouteChange, 150));
-    setInterval(() => {
+    window.addEventListener('popstate', () => !panelClosed && setTimeout(onRouteChange, 150));
+    watchTimer = setInterval(() => {
         if (!panelMounted && document.body) mountPanel();
         if (location.href !== lastHref) onRouteChange();
         else if (panelMounted && isNewReaderPage()) updateMetaDisplay();
@@ -1186,7 +1182,7 @@ function setupSpaWatcher() {
 // 启动入口
 extendConsole(window.console, true);
 console.capsule('视听说', `v${SCRIPT_VERSION}`);
-initHook();
+initHook(() => running && isLegacyCoursePage());
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
