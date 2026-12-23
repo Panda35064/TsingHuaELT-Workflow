@@ -1,3 +1,4 @@
+import { checkNotStopped, scopedGmRead, scopedFetch } from './task';
 import { stripHtml, safeJsonParse } from './utils';
 
 export const BANK_REPO = 'Panda35064/TsingHuaELT-QuestionBank';
@@ -129,29 +130,13 @@ function getMirrorUrls(bookId, opts = {}) {
 
 function fetchJsonUrl(url, timeoutMs = 10000) {
     if (typeof GM_xmlhttpRequest === 'function') {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method: 'GET',
-                url,
-                timeout: timeoutMs,
-                headers: { Accept: 'application/json' },
-                onload: (res) => {
-                    if (res.status === 200) {
-                        try {
-                            resolve({ status: 200, data: JSON.parse(res.responseText) });
-                        } catch (err) {
-                            reject(new Error(`JSON 解析失败: ${err.message}`));
-                        }
-                    } else {
-                        resolve({ status: res.status || 0, data: null });
-                    }
-                },
-                onerror: () => reject(new Error('网络错误')),
-                ontimeout: () => reject(new Error('请求超时'))
-            });
-        });
+        return scopedGmRead({ method: 'GET', url, timeout: timeoutMs, headers: { Accept: 'application/json' } })
+            .then(res => ({
+                status: res.status || 0,
+                data: res.status === 200 ? JSON.parse(res.responseText) : null
+            }));
     }
-    return fetch(url).then(async (r) => {
+    return scopedFetch(url).then(async (r) => {
         if (r.status === 200) return { status: 200, data: await r.json() };
         return { status: r.status, data: null };
     });
@@ -163,6 +148,7 @@ async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
     let lastError = '';
 
     for (const m of mirrors) {
+        checkNotStopped();
         try {
             const res = await fetchJsonUrl(m.url, 10000);
             if (res.status === 200 && res.data && typeof res.data.questions === 'object') {
@@ -179,6 +165,7 @@ async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
                 lastError = `${m.name} HTTP ${res.status}`;
             }
         } catch (err) {
+            checkNotStopped();
             lastError = `${m.name} ${err?.message || err}`;
         }
     }
@@ -197,13 +184,14 @@ async function fetchRemoteIndexJson({ force = false } = {}) {
     sessionRemoteIndexPromise = (async () => {
         const mirrors = getMirrorUrlsForPath('index.json', { bustCache: true });
         for (const m of mirrors) {
+            checkNotStopped();
             try {
                 const res = await fetchJsonUrl(m.url, 8000);
                 if (res.status === 200 && res.data && typeof res.data.books === 'object') {
                     sessionRemoteIndexCache = res.data;
                     return res.data;
                 }
-            } catch {}
+            } catch { checkNotStopped(); }
         }
         return null;
     })();
@@ -530,6 +518,7 @@ export async function importLocalBankJson(jsonText, currentBookId = '') {
         questions: mergedQuestions
     };
 
+    checkNotStopped();
     await gmSet(`bank_local_${bookId}`, saved);
     memoryBankCache.delete(bookId);
 
@@ -555,6 +544,7 @@ export async function clearLocalBank(bookId) {
 
 // 触发浏览器下载 JSON 文件
 export function downloadJsonFile(filename, dataObj) {
+    checkNotStopped();
     const text = JSON.stringify(dataObj, null, 2) + '\n';
     const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);

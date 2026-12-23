@@ -8,15 +8,17 @@
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| 自动试错获取答案 | `开启` | 客观题按课程显答次数先试错拿标准答案再提交满分；主观题若平台返回参考答案则自动二次填入 |
+| 允许客观题试错 | `开启` | 关闭后，缺少有效答案时暂停。已有题库答案仍可提交。运行中取消勾选会停止本次任务。 |
 | 自动语音评测（免麦克风） | `开启` | 口语题自动通过 Chivox 语音评测并提交真实音频 URL 与分数 |
 | 未勾选题型停止 | `关闭` | 全自动模式下遇到未勾选的题型时暂停，等待人工处理 |
 | 重做已完成题目 | `关闭` | 对已完成题目强制重新提交（闯关模式下会自动先触发重闯接口） |
-| 答题模式 | `题库模式` | **题库模式（默认）**：按全站统一教程 ID（`parentId`）优先查云端 [TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 与本地导入题库，命中直接 1 次提交满分（省 75% 请求），未命中自动回退试错；**试错模式**：按课程显答次数试错拿标准答案 |
-| 题库工具 | — | **导出题库**：只读扫描整书已作答题目并做严格质检（禁用随机词、满分实证、idx 完整性校验、净化多余字段）下载 `<bookId>.json`；**校验题库**：先纯只读交叉核验，0 疑点 0 异常时直接通过且绝不改动当前题库；若有疑点可自主确认是否提交实测（判错自动帮账号改回满分），仅在发现疑点/错题/脏数据时导出 `patch_<bookId>.json`（有实际修复时自动启用本地补丁）；**导入JSON**：支持整书或修复补丁导入立即生效（存在本地缓存时动态出现「**清空本地 · 仅走云端**」按钮）；**刷新云端**：手动强制拉取云端题库（每次打开/刷新页面也会自动检查云端 `index.json` 并在有新版时自动热更新） |
+| 答题模式 | `题库模式` | 题库模式优先查询云端及本地题库。两种模式都遵守试错开关。 |
+| 题库工具 | — | 「导出题库」下载已有答案。「校验题库」只比对现有记录，可选下载 `review_<bookId>.json`，不会实测、重闯或自动应用补丁。导入、清空本地题库和刷新云端仍需分别操作。 |
 | 答题节奏 | `均衡` | 支持三档切换：**均衡**（匀速防限频，默认推荐）、**极速**（单页爆发快，连刷间歇冷却）、**稳健**（慢速近真人，适合多开挂机），支持运行中实时切换 |
 | 每页挂机 (ms) | `8000` | 每页完成后的停留时长（切换节奏档位时自动填入推荐值，也可手动微调） |
 | 试错次数 (0=自动) | `0` | `0` 表示自动按课程 `errorNumShow` 试错；也可手动指定 `1`–`6` 次 |
+
+**停止与关闭**　「做当前页」和「开始全自动」都可点击「停止」。点「×」会停止任务并关闭面板，刷新页面后可重新打开。已发出的请求可能生效，请核对平台记录。
 
 > **全自动默认定位**：在课程阅读器任意页面（包括已学完页面或默认首屏）点击「开始全自动」时，默认会按目录顺序自动直达**第一个未完成的学习节点**开始学习，并自动跳过中间已完成页与无任务展示页（勾选「重做已完成题目」时则保留从当前页逐页重做）。
 
@@ -24,18 +26,18 @@
 
 | 面板勾选项 | 对应新版题型 | 处理策略 |
 |---|---|---|
-| 单项选择 | `choice_single` | 自动试错获取标准答案并提交满分 |
-| 多项选择 | `choice_multiple` | 自动试错获取标准答案并提交满分 |
-| 判断题 | `judge_basic`、`judge_advanced` | 客观判断试错满分；主观判断自动作答 |
-| 填空/选词 | `fill_base`、`fill_dialog`、`fill_word_selection`、`fill_mchoosen` | 优先解析后端判分候选集 `val`（含选项 ID 映射）提交满分 |
-| 下拉选择 | `matching_imagedropdown`、`matching_paragraphdropdown` | 自动试错获取标准选项 ID 并提交满分 |
-| 拖拽匹配 | `matching_onetoonedrag`、`matching_onetomanydrag`、`matching_dragfillblank` | 无需模拟鼠标拖拽，按接口结构试错并提交满分 |
-| 改错题 | `correction_error` | 自动试错获取 `error / right` 映射后提交满分 |
-| 图填/写作 | `fill_image`、`essay_writing`、`essay_translate`、`essay_questions_answers` | 客观图填试错满分；主观题自动作答并优先套用参考答案 |
-| 跟读/口语 | `oral_follow_along`、`oral_vocabulary_learning`、`oral_simple_speak` | 免麦直连驰声语音评测，提交真实评测音频与高分 |
+| 单项选择 | `choice_single` | 按本次提交回执显示判分 |
+| 多项选择 | `choice_multiple` | 未返回完整判分时暂停 |
+| 判断题 | `judge_basic`、`judge_advanced` | 客观题以平台判分为准，主观题缺答案时暂停 |
+| 填空/选词 | `fill_base`、`fill_dialog`、`fill_word_selection`、`fill_mchoosen` | 缺少有效填空答案且关闭试错时暂停 |
+| 下拉选择 | `matching_imagedropdown`、`matching_paragraphdropdown` | 按本次提交回执显示判分 |
+| 拖拽匹配 | `matching_onetoonedrag`、`matching_onetomanydrag`、`matching_dragfillblank` | 逐题核对回执，发现错题时暂停 |
+| 改错题 | `correction_error` | 判分不完整时提示人工核对 |
+| 图填/写作 | `fill_image`、`essay_writing`、`essay_translate`、`essay_questions_answers` | 无有效主观题参考答案时整组暂停，不填入随机短句 |
+| 跟读/口语 | `oral_follow_along`、`oral_vocabulary_learning`、`oral_simple_speak` | 提交后标为待核对，成绩以平台为准 |
 | 角色扮演 | `oral_roleplay` | 自动选择台词最少的角色，逐句免麦评测并提交 |
-| 音视频/文本 | 文本、双语学习页、附件、音频、视频、音视频文章页 | 静音推进媒体进度并上报学习内容记录 |
-| 复合/阅读理解 | `combined_basic`、`combined_read_comprehension` | 自动展平全部子题，支持客观 / 主观 / 口语混合题型统一提交 |
+| 音视频/文本 | 文本、双语学习页、附件、音频、视频、音视频文章页 | 取消勾选后，所有这些内容均不由脚本上报。播放失败时跳过该媒体。 |
+| 复合/阅读理解 | `combined_basic`、`combined_read_comprehension` | 缺少主观题答案时整组暂停，客观题出现错题或缺失判分时提示核对 |
 
 ## ❓ 更多常见问题
 

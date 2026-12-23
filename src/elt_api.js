@@ -1,3 +1,4 @@
+import { checkNotStopped, currentSignal, scopedFetch, fetchBinaryWithFallback, panelClosed } from './task';
 import oralFallbackB64 from './assets/oral_fallback_b64.txt';
 import { getSpeedProfile } from './config';
 import { runtimeCache } from './hook';
@@ -83,7 +84,7 @@ async function refreshAuthToken() {
         const token = localStorage.getItem('eltUserToken') || '';
         const refreshToken = localStorage.getItem('eltsUserRefreshToken') || '';
         if (!token || !refreshToken) return false;
-        const res = await fetch(`${API_BASE}/user/refresh/token`, {
+        const res = await scopedFetch(`${API_BASE}/user/refresh/token`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -94,6 +95,7 @@ async function refreshAuthToken() {
         });
         const json = await res.json();
         if (json?.code === 200 && json?.data?.token) {
+            checkNotStopped();
             localStorage.setItem('eltUserToken', json.data.token);
             if (json.data.refreshToken) {
                 localStorage.setItem('eltsUserRefreshToken', json.data.refreshToken);
@@ -161,6 +163,7 @@ export async function apiRequest(method, path, body = undefined, opts = {}) {
         onStatus = null
     } = opts;
 
+    if (opts.readOnly && method !== 'GET') throw new Error('只读模式不允许写入');
     const url = path.startsWith('http') ? path : `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -172,7 +175,7 @@ export async function apiRequest(method, path, body = undefined, opts = {}) {
             fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
         }
 
-        const res = await fetch(url, fetchOpts);
+        const res = await scopedFetch(url, fetchOpts);
         let json = null;
         try {
             json = await res.json();
@@ -180,22 +183,23 @@ export async function apiRequest(method, path, body = undefined, opts = {}) {
             json = null;
         }
 
+        checkNotStopped();
         const msgText = String(json?.message || '');
 
         // 处理 429 频率限制（1分钟冷静期，同时清空窗口重新计数）
         if (res.status === 429 || json?.code === 429 || /1\s*分钟|过于频繁/.test(msgText)) {
             console.warning('[Yun] 触发平台 429 限频，自动等待 65 秒后重试...');
             const ok = await waitWithStop(65000, shouldStop, (sec) => {
-                pokePageActivity();
+                if (!opts.readOnly) pokePageActivity();
                 if (onStatus) onStatus(`触发限频(429)，${sec}s 后自动继续...`);
             });
-            saveSubmitTimestamps([]);
+            if (!opts.readOnly) saveSubmitTimestamps([]);
             if (!ok) throw new Error('STOPPED');
             continue;
         }
 
         // 处理令牌过期（401 自动刷新一次后重试）
-        if ((res.status === 401 || json?.code === 401) && attempt === 0) {
+        if (!opts.readOnly && (res.status === 401 || json?.code === 401) && attempt === 0) {
             const refreshed = await refreshAuthToken();
             if (refreshed) continue;
         }
@@ -204,7 +208,7 @@ export async function apiRequest(method, path, body = undefined, opts = {}) {
         if (/重复提交|请勿重复|操作过于频繁|稍后重试/.test(msgText) && attempt < retries) {
             console.warning('[Yun] 触发防重复提交冷却，等待 4.5 秒后自动重试...');
             const ok = await waitWithStop(4500, shouldStop, (sec) => {
-                pokePageActivity();
+                if (!opts.readOnly) pokePageActivity();
                 if (onStatus) onStatus(`防重复提交冷却，${sec}s 后自动重试...`);
             });
             if (!ok) throw new Error('STOPPED');
@@ -330,7 +334,7 @@ async function getChivoxSign(forceRefresh = false) {
     }
     for (let attempt = 0; attempt < 2; attempt++) {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch(`${API_BASE}/chivox/sign`, {
+        const res = await scopedFetch(`${API_BASE}/chivox/sign`, {
             method: 'POST',
             headers,
             body: '{}'
@@ -356,31 +360,6 @@ async function getChivoxSign(forceRefresh = false) {
         return app;
     }
     throw new Error('Chivox sign 获取失败');
-}
-
-function fetchBinaryWithFallback(url) {
-    return fetch(url)
-        .then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            return r.arrayBuffer();
-        })
-        .catch(() => {
-            if (typeof GM_xmlhttpRequest !== 'function') {
-                throw new Error(`无法下载音频: ${url}`);
-            }
-            return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: 'GET',
-                    url,
-                    responseType: 'arraybuffer',
-                    onload: (e) => {
-                        if (e.status === 200 && e.response) resolve(e.response);
-                        else reject(new Error(`GM_xmlhttpRequest status ${e.status}`));
-                    },
-                    onerror: (err) => reject(err || new Error('GM_xmlhttpRequest error'))
-                });
-            });
-        });
 }
 
 // 解码并重采样为 16kHz 16-bit 单声道纯 PCM（不含 44 字节 WAV 头，与官方 Chivox SDK 一致）
@@ -592,7 +571,10 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
         let feedTimer = null;
         let feedChannel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
 
+        const signal = currentSignal();
+        const cancelSpeech = () => done(reject, new Error('STOPPED'));
         const clearAllTimers = () => {
+            signal.removeEventListener('abort', cancelSpeech);
             if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
             if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
             if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
@@ -633,6 +615,8 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
             fn(val);
         };
 
+        signal.addEventListener('abort', cancelSpeech, { once: true });
+        if (signal.aborted || panelClosed) return cancelSpeech();
         connectTimer = setTimeout(() => {
             done(reject, new Error(`Chivox WebSocket 连接超时 (${Math.round(CHIVOX_CONNECT_TIMEOUT_MS / 1000)}s)`), true);
         }, CHIVOX_CONNECT_TIMEOUT_MS);
@@ -840,6 +824,7 @@ export async function evaluateSpeech({ audioFileId = '', refText = '', mode = 's
             }
             return formatted;
         } catch (err) {
+            checkNotStopped();
             if (err?.message === 'STOPPED') throw err;
             lastErr = err;
             chivoxSignCache = null; // 失败后清掉签名缓存，确保下次重签

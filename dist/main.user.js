@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.6.6
+// @version     0.6.7
 // @author      Panda君
 // @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -36,9 +36,261 @@
 
 /******/ (() => { // webpackBootstrap
 /******/ 	"use strict";
-var __webpack_exports__ = {};
 
-;// CONCATENATED MODULE: ./src/utils.js
+;// ./src/task.js
+// 同一时间只运行一个任务。停止取消当前任务，关闭面板还会取消后台读取。
+const panelLifetime = new AbortController();
+let taskController = null;
+
+function openTaskScope() {
+    checkNotStopped(panelLifetime.signal);
+    taskController = new AbortController();
+}
+
+function cancelTaskScope() {
+    taskController?.abort();
+}
+
+function releaseTaskScope() {
+    const stopped = taskController?.signal.aborted;
+    cancelTaskScope();
+    taskController = null;
+    return stopped;
+}
+
+function closePanelScope() {
+    panelClosed = true;
+    cancelTaskScope();
+    panelLifetime.abort();
+}
+
+let panelClosed = false;
+
+function currentSignal() {
+    return taskController?.signal || panelLifetime.signal;
+}
+
+function checkNotStopped(signal = currentSignal()) {
+    if (panelClosed || signal.aborted) throw new Error('STOPPED');
+}
+
+function cancellable(operation, signal = currentSignal()) {
+    return new Promise((resolve, reject) => {
+        let cancel;
+        let settled = false;
+        const finish = (fn, value) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', stop);
+            fn(value);
+        };
+        const stop = () => {
+            if (settled) return;
+            finish(reject, new Error('STOPPED'));
+            try { cancel?.(); } catch {}
+        };
+        if (panelClosed || signal.aborted) return stop();
+        signal.addEventListener('abort', stop, { once: true });
+        try {
+            cancel = operation(v => finish(resolve, v), e => finish(reject, e));
+        } catch (err) { finish(reject, err); }
+    });
+}
+
+function sleep(ms, signal = currentSignal()) {
+    return cancellable(resolve => {
+        const timer = setTimeout(resolve, ms);
+        return () => clearTimeout(timer);
+    }, signal);
+}
+
+async function scopedFetch(url, init = {}) {
+    const signal = currentSignal();
+    checkNotStopped(signal);
+    try {
+        const response = await fetch(url, { ...init, signal });
+        checkNotStopped(signal);
+        return response;
+    } catch (err) {
+        checkNotStopped(signal);
+        throw err;
+    }
+}
+
+function scopedGmRead(options, signal = currentSignal()) {
+    return cancellable((resolve, reject) => {
+        const request = GM_xmlhttpRequest({
+            ...options,
+            onload: resolve,
+            onerror: () => reject(new Error('网络错误')),
+            ontimeout: () => reject(new Error('请求超时')),
+            onabort: () => reject(new Error('STOPPED'))
+        });
+        return () => request?.abort?.();
+    }, signal);
+}
+
+function fetchBinaryWithFallback(url) {
+    return scopedFetch(url)
+        .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.arrayBuffer();
+        })
+        .catch(() => {
+            checkNotStopped();
+            if (typeof GM_xmlhttpRequest !== 'function') {
+                throw new Error(`无法下载音频: ${url}`);
+            }
+            return scopedGmRead({ method: 'GET', url, responseType: 'arraybuffer' }).then(e => {
+                if (e.status === 200 && e.response) return e.response;
+                throw new Error('音频读取失败');
+            });
+        });
+}
+
+;// ./src/config.js
+// 下方时间你可以根据你的网络情况酌情调整（旧版 Angular 兼容模式使用）
+const submitDelayBase = 3600;       // Submit 之后的等待时间（平台有约 3 秒防重复提交锁）
+const pageNextDelayBase = 3500;     // 换页 之后的等待时间
+const inputDelayBase = 500;         // 输入 之后的等待时间
+
+// 随机 Submit 之后的等待时间（保证 >= 3300ms 避开平台 3 秒重复提交校验）
+function submitDelay(MAX = submitDelayBase + 800, MIN = submitDelayBase - 300) {
+    return Math.floor(Math.random() * (MAX - MIN) + MIN);
+}
+
+// 随机 换页 之后的等待时间
+function pageNextDelay(MAX = pageNextDelayBase + 1000, MIN = pageNextDelayBase - 500) {
+    return Math.floor(Math.random() * (MAX - MIN) + MIN);
+}
+
+// 随机 输入 之后的等待时间
+function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
+    return Math.floor(Math.random() * (MAX - MIN) + MIN);
+}
+
+// 答题模式与允许试错开关分别生效。
+const ANSWER_MODES = {
+    bank: {
+        id: 'bank',
+        label: '题库模式',
+        desc: '优先使用题库，试错受设置控制'
+    },
+    trial: {
+        id: 'trial',
+        label: '试错模式',
+        desc: '试错须开启自动试错，缺少主观题答案时暂停'
+    }
+};
+
+// 三档答题节奏配置（默认 balanced 甜品均衡档）
+const SPEED_PROFILES = {
+    fast: {
+        id: 'fast',
+        label: '极速',
+        desc: '单页爆发快，连刷间歇冷却',
+        minGapMs: 4200,
+        jitterMs: 600,
+        windowMs: 63000,
+        maxPerWindow: 8,
+        defaultDelay: 5000
+    },
+    balanced: {
+        id: 'balanced',
+        label: '均衡',
+        desc: '匀速防限频，默认推荐',
+        minGapMs: 6800,
+        jitterMs: 1700,
+        windowMs: 65000,
+        maxPerWindow: 8,
+        defaultDelay: 8000
+    },
+    steady: {
+        id: 'steady',
+        label: '稳健',
+        desc: '慢速近真人，适合多开挂机',
+        minGapMs: 9200,
+        jitterMs: 2800,
+        windowMs: 65000,
+        maxPerWindow: 6,
+        defaultDelay: 15000
+    }
+};
+
+const allauto = [
+    'auto_tiankong',   // 填空（基础/对话/选词/M选N）
+    'auto_luyin',      // 录音/口语（跟读/单词/口语简答）
+    'auto_lytk',       // 图片填空/写作/翻译/问答
+    'auto_roleplay',   // 角色扮演
+    'auto_danxuan',    // 单选
+    'auto_duoxuan',    // 多选
+    'auto_panduan',    // 判断（基础/高级）
+    'auto_dropchoose', // 下拉选择（图片/段落）
+    'auto_drag',       // 拖拽匹配（一对一/一对多/拖拽填空）
+    'auto_gaicuo',     // 改错
+    'auto_video'       // 音视频/学习页
+];
+
+const DEFAULT_CONFIG = {
+    autodo: [...allauto],
+    autotryerr: true,
+    autostop: false,
+    autorecord: true,
+    redo: false,
+    answerMode: 'bank',
+    speedMode: 'balanced',
+    delay: SPEED_PROFILES.balanced.defaultDelay,
+    loop: 0 // 0 表示自动按课程 errorNumShow 试错
+};
+
+const user_config = {
+    ...DEFAULT_CONFIG,
+    autodo: [...allauto]
+};
+
+function getSpeedProfile(mode = user_config.speedMode) {
+    return SPEED_PROFILES[mode] || SPEED_PROFILES.balanced;
+}
+
+function updateUserConfig(saved) {
+    if (!saved || typeof saved !== 'object') return user_config;
+    Object.assign(user_config, DEFAULT_CONFIG, saved);
+    if (!Array.isArray(user_config.autodo)) {
+        user_config.autodo = [...allauto];
+    } else {
+        // 自动补全新版本新增题型勾选项（若用户是旧版 v0.4.x 升级而来，默认勾选新增类型）
+        const newlyAdded = ['auto_panduan', 'auto_gaicuo'];
+        if (!saved._v5Migrated) {
+            for (const id of newlyAdded) {
+                if (!user_config.autodo.includes(id)) user_config.autodo.push(id);
+            }
+            // 旧版默认 loop=1 在新版 errorNumShow=3 课程下会自动按课程配置自适应
+            if (Number(saved.loop) === 1) {
+                user_config.loop = 0;
+            }
+            user_config._v5Migrated = true;
+        }
+    }
+    if (!ANSWER_MODES[user_config.answerMode]) {
+        user_config.answerMode = DEFAULT_CONFIG.answerMode;
+    }
+    if (!SPEED_PROFILES[user_config.speedMode]) {
+        user_config.speedMode = DEFAULT_CONFIG.speedMode;
+    }
+    // 从无 speedMode 的旧版升级且仍为旧默认 5000ms 时，平滑切到均衡档默认 8000ms
+    if (!saved.speedMode && Number(saved.delay) === 5000) {
+        user_config.delay = SPEED_PROFILES.balanced.defaultDelay;
+    }
+    user_config.delay = Math.max(1000, Number(user_config.delay) || DEFAULT_CONFIG.delay);
+    user_config.loop = Math.max(0, Number(user_config.loop) || 0);
+    return user_config;
+}
+
+
+
+;// ./src/utils.js
+
+
 function input_in(e, txt) {
     if (!e) return;
     if (e.type === 'textarea' || e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {
@@ -180,14 +432,12 @@ const phrases = [
 ];
 
 const RANDOM_VOCABULARY_SET = new Set(vocabulary);
-const RANDOM_PHRASE_SET = new Set(phrases);
 
 const getRanWord = () => vocabulary[Math.floor(Math.random() * vocabulary.length)];
-const getRanPhrase = () => phrases[Math.floor(Math.random() * phrases.length)];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // 兼容旧版 Angular 页面提交/重试按钮
 const click_btn = async () => {
+    checkNotStopped();
+    if (!user_config.autotryerr) throw new Error('旧版自动试错已关闭，已取消按钮操作');
     const retryBtns = Array.from(document.querySelectorAll('button.wy-btn.ng-star-inserted'));
     const retry = retryBtns.find((b) => (b.textContent || '').includes('Retry'));
     if (retry) {
@@ -206,147 +456,8 @@ const click_btn = async () => {
 
 
 
-;// CONCATENATED MODULE: ./src/config.js
-// 下方时间你可以根据你的网络情况酌情调整（旧版 Angular 兼容模式使用）
-const submitDelayBase = 3600;       // Submit 之后的等待时间（平台有约 3 秒防重复提交锁）
-const pageNextDelayBase = 3500;     // 换页 之后的等待时间
-const inputDelayBase = 500;         // 输入 之后的等待时间
+;// ./src/hook.js
 
-// 随机 Submit 之后的等待时间（保证 >= 3300ms 避开平台 3 秒重复提交校验）
-function submitDelay(MAX = submitDelayBase + 800, MIN = submitDelayBase - 300) {
-    return Math.floor(Math.random() * (MAX - MIN) + MIN);
-}
-
-// 随机 换页 之后的等待时间
-function pageNextDelay(MAX = pageNextDelayBase + 1000, MIN = pageNextDelayBase - 500) {
-    return Math.floor(Math.random() * (MAX - MIN) + MIN);
-}
-
-// 随机 输入 之后的等待时间
-function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
-    return Math.floor(Math.random() * (MAX - MIN) + MIN);
-}
-
-// 两档答题模式（默认 bank 题库优先，未命中自动回退试错）
-const ANSWER_MODES = {
-    bank: {
-        id: 'bank',
-        label: '题库模式',
-        desc: '查库直答，缺题自动试错'
-    },
-    trial: {
-        id: 'trial',
-        label: '试错模式',
-        desc: '自动试错拿答案再交满分'
-    }
-};
-
-// 三档答题节奏配置（默认 balanced 甜品均衡档）
-const SPEED_PROFILES = {
-    fast: {
-        id: 'fast',
-        label: '极速',
-        desc: '单页爆发快，连刷间歇冷却',
-        minGapMs: 4200,
-        jitterMs: 600,
-        windowMs: 63000,
-        maxPerWindow: 8,
-        defaultDelay: 5000
-    },
-    balanced: {
-        id: 'balanced',
-        label: '均衡',
-        desc: '匀速防限频，默认推荐',
-        minGapMs: 6800,
-        jitterMs: 1700,
-        windowMs: 65000,
-        maxPerWindow: 8,
-        defaultDelay: 8000
-    },
-    steady: {
-        id: 'steady',
-        label: '稳健',
-        desc: '慢速近真人，适合多开挂机',
-        minGapMs: 9200,
-        jitterMs: 2800,
-        windowMs: 65000,
-        maxPerWindow: 6,
-        defaultDelay: 15000
-    }
-};
-
-const allauto = [
-    'auto_tiankong',   // 填空（基础/对话/选词/M选N）
-    'auto_luyin',      // 录音/口语（跟读/单词/口语简答）
-    'auto_lytk',       // 图片填空/写作/翻译/问答
-    'auto_roleplay',   // 角色扮演
-    'auto_danxuan',    // 单选
-    'auto_duoxuan',    // 多选
-    'auto_panduan',    // 判断（基础/高级）
-    'auto_dropchoose', // 下拉选择（图片/段落）
-    'auto_drag',       // 拖拽匹配（一对一/一对多/拖拽填空）
-    'auto_gaicuo',     // 改错
-    'auto_video'       // 音视频/学习页
-];
-
-const DEFAULT_CONFIG = {
-    autodo: [...allauto],
-    autotryerr: true,
-    autostop: false,
-    autorecord: true,
-    redo: false,
-    answerMode: 'bank',
-    speedMode: 'balanced',
-    delay: SPEED_PROFILES.balanced.defaultDelay,
-    loop: 0 // 0 表示自动按课程 errorNumShow 试错
-};
-
-const user_config = {
-    ...DEFAULT_CONFIG,
-    autodo: [...allauto]
-};
-
-function getSpeedProfile(mode = user_config.speedMode) {
-    return SPEED_PROFILES[mode] || SPEED_PROFILES.balanced;
-}
-
-function updateUserConfig(saved) {
-    if (!saved || typeof saved !== 'object') return user_config;
-    Object.assign(user_config, DEFAULT_CONFIG, saved);
-    if (!Array.isArray(user_config.autodo)) {
-        user_config.autodo = [...allauto];
-    } else {
-        // 自动补全新版本新增题型勾选项（若用户是旧版 v0.4.x 升级而来，默认勾选新增类型）
-        const newlyAdded = ['auto_panduan', 'auto_gaicuo'];
-        if (!saved._v5Migrated) {
-            for (const id of newlyAdded) {
-                if (!user_config.autodo.includes(id)) user_config.autodo.push(id);
-            }
-            // 旧版默认 loop=1 在新版 errorNumShow=3 课程下会自动按课程配置自适应
-            if (Number(saved.loop) === 1) {
-                user_config.loop = 0;
-            }
-            user_config._v5Migrated = true;
-        }
-    }
-    if (!ANSWER_MODES[user_config.answerMode]) {
-        user_config.answerMode = DEFAULT_CONFIG.answerMode;
-    }
-    if (!SPEED_PROFILES[user_config.speedMode]) {
-        user_config.speedMode = DEFAULT_CONFIG.speedMode;
-    }
-    // 从无 speedMode 的旧版升级且仍为旧默认 5000ms 时，平滑切到均衡档默认 8000ms
-    if (!saved.speedMode && Number(saved.delay) === 5000) {
-        user_config.delay = SPEED_PROFILES.balanced.defaultDelay;
-    }
-    user_config.delay = Math.max(1000, Number(user_config.delay) || DEFAULT_CONFIG.delay);
-    user_config.loop = Math.max(0, Number(user_config.loop) || 0);
-    return user_config;
-}
-
-
-
-;// CONCATENATED MODULE: ./src/hook.js
 
 
 
@@ -445,7 +556,7 @@ function handleNewApiResponse(url, responseText) {
     }
 }
 
-function initHook() {
+function initHook(isLegacyTaskRunning = () => false) {
     if (pageWin.__YUN_HOOK_INITED__) return;
     pageWin.__YUN_HOOK_INITED__ = true;
 
@@ -517,6 +628,7 @@ function initHook() {
 
                 this.addEventListener('load', () => {
                     try {
+                        if (panelClosed) return;
                         if (this.status !== 200) return;
                         if (this.responseType && this.responseType !== 'text') return;
                         const text = this.responseText;
@@ -546,7 +658,7 @@ function initHook() {
 
             setRequestHeader(name, value) {
                 try {
-                    if (this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
+                    if (!panelClosed && this._yunUrl && this._yunUrl.includes('zhjyapi.tsinghuaelt.com')) {
                         const lower = String(name || '').toLowerCase();
                         if (lower.includes('token') || lower === 'x-client-trace-id' || lower === 'authorization') {
                             runtimeCache.authHeaders[name] = value;
@@ -582,7 +694,7 @@ function initHook() {
             }
 
             send(data) {
-                if (this._yunBypass || !this._yunIsLegacyChivox) {
+                if (this._yunBypass || !this._yunIsLegacyChivox || panelClosed || !isLegacyTaskRunning()) {
                     return super.send(data);
                 }
                 // 旧版清华社 Chivox 语音回放兼容
@@ -591,31 +703,29 @@ function initHook() {
                         if (!this._doingTopic) return;
                         const topic = this._doingTopic;
                         this._doingTopic = undefined;
-                        fetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
-                            .then((r) => r.json())
+                        const signal = currentSignal();
+                        scopedFetch(`https://open.izhixue.cn/resource/web/url?token=${encodeURIComponent(runtimeCache.uploadToken)}&resourceId=${encodeURIComponent(topic.audio)}`)
+                            .then((r) => { checkNotStopped(signal); return r.json(); })
                             .then((response) => {
+                                checkNotStopped(signal);
                                 const audioUrl = response?.data?.PlayAuth;
                                 if (!audioUrl) return;
                                 const onBuf = async (buf) => {
                                     for (let i = 0; i < buf.byteLength; i += 3840) {
+                                        checkNotStopped(signal);
                                         super.send(buf.slice(i, i + 3840));
-                                        await sleep(40);
+                                        await sleep(40, signal);
                                     }
+                                    checkNotStopped(signal);
                                     super.send(new ArrayBuffer(0));
                                 };
-                                if (typeof GM_xmlhttpRequest === 'function') {
-                                    GM_xmlhttpRequest({
-                                        method: 'GET',
-                                        url: audioUrl,
-                                        responseType: 'arraybuffer',
-                                        onload: (e) => { if (e.status === 200) onBuf(e.response); },
-                                        onerror: () => super.send(new ArrayBuffer(0))
-                                    });
-                                } else {
-                                    fetch(audioUrl).then((r) => r.arrayBuffer()).then(onBuf).catch(() => super.send(new ArrayBuffer(0)));
-                                }
+                                return fetchBinaryWithFallback(audioUrl).then(onBuf);
                             })
-                            .catch(() => super.send(new ArrayBuffer(0)));
+                            .catch(() => {
+                                if (!signal.aborted && !panelClosed) {
+                                    try { super.send(new ArrayBuffer(0)); } catch {}
+                                }
+                            });
                         return;
                     }
                     if (typeof data === 'string') {
@@ -653,9 +763,10 @@ function initHook() {
     }
 }
 
-;// CONCATENATED MODULE: ./src/assets/oral_fallback_b64.txt
+;// ./src/assets/oral_fallback_b64.txt
 const oral_fallback_b64_namespaceObject = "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";
-;// CONCATENATED MODULE: ./src/elt_api.js
+;// ./src/elt_api.js
+
 
 
 
@@ -741,7 +852,7 @@ async function refreshAuthToken() {
         const token = localStorage.getItem('eltUserToken') || '';
         const refreshToken = localStorage.getItem('eltsUserRefreshToken') || '';
         if (!token || !refreshToken) return false;
-        const res = await fetch(`${API_BASE}/user/refresh/token`, {
+        const res = await scopedFetch(`${API_BASE}/user/refresh/token`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -752,6 +863,7 @@ async function refreshAuthToken() {
         });
         const json = await res.json();
         if (json?.code === 200 && json?.data?.token) {
+            checkNotStopped();
             localStorage.setItem('eltUserToken', json.data.token);
             if (json.data.refreshToken) {
                 localStorage.setItem('eltsUserRefreshToken', json.data.refreshToken);
@@ -819,6 +931,7 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
         onStatus = null
     } = opts;
 
+    if (opts.readOnly && method !== 'GET') throw new Error('只读模式不允许写入');
     const url = path.startsWith('http') ? path : `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -830,7 +943,7 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
             fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
         }
 
-        const res = await fetch(url, fetchOpts);
+        const res = await scopedFetch(url, fetchOpts);
         let json = null;
         try {
             json = await res.json();
@@ -838,22 +951,23 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
             json = null;
         }
 
+        checkNotStopped();
         const msgText = String(json?.message || '');
 
         // 处理 429 频率限制（1分钟冷静期，同时清空窗口重新计数）
         if (res.status === 429 || json?.code === 429 || /1\s*分钟|过于频繁/.test(msgText)) {
             console.warning('[Yun] 触发平台 429 限频，自动等待 65 秒后重试...');
             const ok = await waitWithStop(65000, shouldStop, (sec) => {
-                pokePageActivity();
+                if (!opts.readOnly) pokePageActivity();
                 if (onStatus) onStatus(`触发限频(429)，${sec}s 后自动继续...`);
             });
-            saveSubmitTimestamps([]);
+            if (!opts.readOnly) saveSubmitTimestamps([]);
             if (!ok) throw new Error('STOPPED');
             continue;
         }
 
         // 处理令牌过期（401 自动刷新一次后重试）
-        if ((res.status === 401 || json?.code === 401) && attempt === 0) {
+        if (!opts.readOnly && (res.status === 401 || json?.code === 401) && attempt === 0) {
             const refreshed = await refreshAuthToken();
             if (refreshed) continue;
         }
@@ -862,7 +976,7 @@ async function apiRequest(method, path, body = undefined, opts = {}) {
         if (/重复提交|请勿重复|操作过于频繁|稍后重试/.test(msgText) && attempt < retries) {
             console.warning('[Yun] 触发防重复提交冷却，等待 4.5 秒后自动重试...');
             const ok = await waitWithStop(4500, shouldStop, (sec) => {
-                pokePageActivity();
+                if (!opts.readOnly) pokePageActivity();
                 if (onStatus) onStatus(`防重复提交冷却，${sec}s 后自动重试...`);
             });
             if (!ok) throw new Error('STOPPED');
@@ -988,7 +1102,7 @@ async function getChivoxSign(forceRefresh = false) {
     }
     for (let attempt = 0; attempt < 2; attempt++) {
         const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch(`${API_BASE}/chivox/sign`, {
+        const res = await scopedFetch(`${API_BASE}/chivox/sign`, {
             method: 'POST',
             headers,
             body: '{}'
@@ -1014,31 +1128,6 @@ async function getChivoxSign(forceRefresh = false) {
         return app;
     }
     throw new Error('Chivox sign 获取失败');
-}
-
-function fetchBinaryWithFallback(url) {
-    return fetch(url)
-        .then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            return r.arrayBuffer();
-        })
-        .catch(() => {
-            if (typeof GM_xmlhttpRequest !== 'function') {
-                throw new Error(`无法下载音频: ${url}`);
-            }
-            return new Promise((resolve, reject) => {
-                GM_xmlhttpRequest({
-                    method: 'GET',
-                    url,
-                    responseType: 'arraybuffer',
-                    onload: (e) => {
-                        if (e.status === 200 && e.response) resolve(e.response);
-                        else reject(new Error(`GM_xmlhttpRequest status ${e.status}`));
-                    },
-                    onerror: (err) => reject(err || new Error('GM_xmlhttpRequest error'))
-                });
-            });
-        });
 }
 
 // 解码并重采样为 16kHz 16-bit 单声道纯 PCM（不含 44 字节 WAV 头，与官方 Chivox SDK 一致）
@@ -1250,7 +1339,10 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
         let feedTimer = null;
         let feedChannel = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
 
+        const signal = currentSignal();
+        const cancelSpeech = () => done(reject, new Error('STOPPED'));
         const clearAllTimers = () => {
+            signal.removeEventListener('abort', cancelSpeech);
             if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
             if (sendGuardTimer) { clearTimeout(sendGuardTimer); sendGuardTimer = null; }
             if (evalTimer) { clearTimeout(evalTimer); evalTimer = null; }
@@ -1291,6 +1383,8 @@ function runChivoxWs(wsUrl, app, requestParams, pcmBuf, meta = {}) {
             fn(val);
         };
 
+        signal.addEventListener('abort', cancelSpeech, { once: true });
+        if (signal.aborted || panelClosed) return cancelSpeech();
         connectTimer = setTimeout(() => {
             done(reject, new Error(`Chivox WebSocket 连接超时 (${Math.round(CHIVOX_CONNECT_TIMEOUT_MS / 1000)}s)`), true);
         }, CHIVOX_CONNECT_TIMEOUT_MS);
@@ -1498,6 +1592,7 @@ async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent', s
             }
             return formatted;
         } catch (err) {
+            checkNotStopped();
             if (err?.message === 'STOPPED') throw err;
             lastErr = err;
             chivoxSignCache = null; // 失败后清掉签名缓存，确保下次重签
@@ -1530,7 +1625,8 @@ async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent', s
     throw lastErr || new Error('Chivox 语音评测失败');
 }
 
-;// CONCATENATED MODULE: ./src/topic_dom.js
+;// ./src/topic_dom.js
+
 
 
 
@@ -1538,7 +1634,7 @@ async function evaluateSpeech({ audioFileId = '', refText = '', mode = 'sent', s
 async function doTianKone() {
     let inputs = $('.lib-fill-blank-do-input-left');
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         // 先填写随机单词，获得答案
@@ -1615,8 +1711,11 @@ async function doReadRepeat() {
             $(e).find('img[title="录音"],img[title="停止"]').click();
         }
         
-        setTimeout(()=>{click_record(div);}, sum_record*7000);
-        setTimeout(()=>{click_record(div);}, 5000 + sum_record*7000);
+        const signal = currentSignal();
+        const pending = [0, 5000].map(offset => setTimeout(() => {
+            if (!signal.aborted && signal === currentSignal()) click_record(div);
+        }, offset + sum_record * 7000));
+        signal.addEventListener('abort', () => pending.forEach(id => clearTimeout(id)), { once: true });
         sum_record ++;
     });
     await sleep(2000 + sum_record*7000)
@@ -1626,7 +1725,7 @@ async function doReadRepeat() {
 async function doSingleChoose() {
     let answer_map = {'A':0, 'B':1, 'C':2, 'D':3, 'E':4, 'F':5}
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.lib-single-item-img img').click()
@@ -1670,7 +1769,7 @@ async function doSingleChoose() {
 // 下拉选择题
 async function doDropChoose() {
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.ant-select-dropdown-menu-item').click();
@@ -1724,23 +1823,12 @@ async function doRolePlay() {
     await sleep(120000);
 }
 
-// 听力/图片填空
-async function doListenImgAnswer() {
-    let inputs = $('.lib-textarea-container, .img-blank-answer');
-    $.each(inputs, function(i,item){
-        input_in(item, getRanPhrase());
-    });
-    
-    await setStatus(`答题：等待提交`);
-    await sleep(inputDelay());
-}
-
 // 托块
 async function doDrag() {
     let answerbox = $('.lib-drag-answer-list');
     let boxes = $('.lib-drag-box');
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         for(let i=0;i<answerbox.length;i++) {
@@ -1811,17 +1899,22 @@ async function doVideo() {
         console.error('yunPlayer is undefined!');
         return;
     }
-    player.play();
-    await sleep(1000);
-    player.seek(player.getDuration() - 5);
-    await sleep(8000);
+    const signal = currentSignal();
+    const pause = () => { try { player.pause?.(); } catch {} };
+    signal.addEventListener('abort', pause, { once: true });
+    try {
+        player.play();
+        await sleep(1000);
+        player.seek(player.getDuration() - 5);
+        await sleep(8000);
+    } finally { signal.removeEventListener('abort', pause); }
 }
 
 // 多选
 async function doMutiChoose() {
     let answer_map = {'A':0, 'B':1, 'C':2, 'D':3, 'E':4, 'F':5, 'G':6, 'H':7, 'I':8, 'J':9}
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
 
         // 随机选择以获得正确答案
@@ -1879,7 +1972,7 @@ async function doTF() {
         columnsNum++;
     })
 
-    for (let i = 0; i < user_config.loop; i++) {
+    for (let i = 0; user_config.autotryerr && i < user_config.loop; i++) {
         await setStatus(`第 ${i + 1} 次试错：填写答案`);
         // 随机选择以获得正确答案
         $('.lib-judge-radio').each((i,item)=>{
@@ -1940,7 +2033,9 @@ let setStatus = async (t)=> {
     const el = document.getElementById('dom_status');
     if (el) el.textContent = '' + t;
 };
-;// CONCATENATED MODULE: ./src/question_bank.js
+
+;// ./src/question_bank.js
+
 
 
 const BANK_REPO = 'Panda35064/TsingHuaELT-QuestionBank';
@@ -2072,29 +2167,13 @@ function getMirrorUrls(bookId, opts = {}) {
 
 function fetchJsonUrl(url, timeoutMs = 10000) {
     if (typeof GM_xmlhttpRequest === 'function') {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method: 'GET',
-                url,
-                timeout: timeoutMs,
-                headers: { Accept: 'application/json' },
-                onload: (res) => {
-                    if (res.status === 200) {
-                        try {
-                            resolve({ status: 200, data: JSON.parse(res.responseText) });
-                        } catch (err) {
-                            reject(new Error(`JSON 解析失败: ${err.message}`));
-                        }
-                    } else {
-                        resolve({ status: res.status || 0, data: null });
-                    }
-                },
-                onerror: () => reject(new Error('网络错误')),
-                ontimeout: () => reject(new Error('请求超时'))
-            });
-        });
+        return scopedGmRead({ method: 'GET', url, timeout: timeoutMs, headers: { Accept: 'application/json' } })
+            .then(res => ({
+                status: res.status || 0,
+                data: res.status === 200 ? JSON.parse(res.responseText) : null
+            }));
     }
-    return fetch(url).then(async (r) => {
+    return scopedFetch(url).then(async (r) => {
         if (r.status === 200) return { status: 200, data: await r.json() };
         return { status: r.status, data: null };
     });
@@ -2106,6 +2185,7 @@ async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
     let lastError = '';
 
     for (const m of mirrors) {
+        checkNotStopped();
         try {
             const res = await fetchJsonUrl(m.url, 10000);
             if (res.status === 200 && res.data && typeof res.data.questions === 'object') {
@@ -2122,6 +2202,7 @@ async function fetchRemoteBankJson(bookId, { bustCache = false } = {}) {
                 lastError = `${m.name} HTTP ${res.status}`;
             }
         } catch (err) {
+            checkNotStopped();
             lastError = `${m.name} ${err?.message || err}`;
         }
     }
@@ -2140,13 +2221,14 @@ async function fetchRemoteIndexJson({ force = false } = {}) {
     sessionRemoteIndexPromise = (async () => {
         const mirrors = getMirrorUrlsForPath('index.json', { bustCache: true });
         for (const m of mirrors) {
+            checkNotStopped();
             try {
                 const res = await fetchJsonUrl(m.url, 8000);
                 if (res.status === 200 && res.data && typeof res.data.books === 'object') {
                     sessionRemoteIndexCache = res.data;
                     return res.data;
                 }
-            } catch {}
+            } catch { checkNotStopped(); }
         }
         return null;
     })();
@@ -2473,6 +2555,7 @@ async function importLocalBankJson(jsonText, currentBookId = '') {
         questions: mergedQuestions
     };
 
+    checkNotStopped();
     await gmSet(`bank_local_${bookId}`, saved);
     memoryBankCache.delete(bookId);
 
@@ -2498,6 +2581,7 @@ async function clearLocalBank(bookId) {
 
 // 触发浏览器下载 JSON 文件
 function downloadJsonFile(filename, dataObj) {
+    checkNotStopped();
     const text = JSON.stringify(dataObj, null, 2) + '\n';
     const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -2512,7 +2596,8 @@ function downloadJsonFile(filename, dataObj) {
     }, 1000);
 }
 
-;// CONCATENATED MODULE: ./src/new_solver.js
+;// ./src/new_solver.js
+
 
 
 
@@ -2664,6 +2749,7 @@ async function ensurePaginationMode() {
 
 // 刷新当前页 UI（通过轻微切换前后页触发 Vue 重新加载，不整页刷新）
 async function refreshCurrentPageView() {
+    checkNotStopped();
     const info = getPaginationInfo();
     if (!info.isPagination) return;
     if (!info.prevDisabled && info.prevBtn) {
@@ -2683,6 +2769,7 @@ async function refreshCurrentPageView() {
 
 // 翻到下一页并等待新章节 DOM 加载完成
 async function goToNextPage(prevCatalogId, shouldStop) {
+    checkNotStopped();
     const info = getPaginationInfo();
     if (!info.isPagination) return { ok: false, reason: 'not-pagination' };
     if (info.nextDisabled) {
@@ -2955,6 +3042,7 @@ async function findFirstUnfinishedCatalogNode({
 
 // 无刷新直跳到指定目录节点，并等待对应章节 DOM 加载完成
 async function jumpToCatalogNode(targetCatalogId, shouldStop) {
+    checkNotStopped();
     const targetId = Number(targetCatalogId);
     if (!targetId) return { ok: false, reason: 'invalid-target' };
     if (getActiveCatalogId() === targetId && !document.querySelector('.chapter-loading, .exercise-loading')) {
@@ -2994,6 +3082,7 @@ async function jumpToCatalogNode(targetCatalogId, shouldStop) {
 // 实时同步目录侧栏的进度圆环（0% → ✓ / 100%）与闯关解锁状态，无需刷新整页
 async function refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts }) {
     if (readerType === 'textbook') return false;
+    checkNotStopped();
     try {
         const vueCtx = findReaderVueContext();
         // 1. 拉取后端最新目录进度并就地更新 Vue 响应式 treeData（零额外 POST 请求）
@@ -3004,6 +3093,7 @@ async function refreshSidebarProgress({ bizId, readerType, catalogId, lastConten
             }
         }
         // 2. 兜底：若未定位到响应式 treeData，尝试调用站点原生学习记录回调触发目录刷新
+        checkNotStopped();
         if (vueCtx?.onSubmitCourseLearningContent && lastContentId) {
             await vueCtx.onSubmitCourseLearningContent({
                 catalogId: Number(catalogId),
@@ -3012,6 +3102,7 @@ async function refreshSidebarProgress({ bizId, readerType, catalogId, lastConten
             return true;
         }
     } catch (e) {
+        checkNotStopped();
         console.warn('[Yun] 刷新目录进度失败:', e);
     }
     return false;
@@ -3100,7 +3191,7 @@ function extractDragFillBlankGroupIds(html) {
 }
 
 function pickFillAnswer(ansItem, ext, strict = false) {
-    if (!ansItem) return strict ? null : getRanWord();
+    if (!ansItem) return null;
     const optionMap = Array.isArray(ext?.option)
         ? new Map(ext.option.map((o) => [o.idx, stripHtml(o.text)]))
         : null;
@@ -3116,7 +3207,7 @@ function pickFillAnswer(ansItem, ext, strict = false) {
     const raw = ansItem.standardAnswer || ansItem.answer || '';
     const clean = stripHtml(raw);
     if (!clean || /answers?\s+will\s+vary/i.test(clean)) {
-        return strict ? null : getRanWord();
+        return null;
     }
     const first = clean.split(/[;；/]/).map((s) => s.trim()).find(Boolean);
     return first || clean;
@@ -3130,6 +3221,7 @@ function serializeAnswer(val) {
 
 // 构造某道题的试错答案（用于获取标准答案）
 function buildTrialAnswer(q, attemptIdx = 0) {
+    if (!user_config.autotryerr || q.obSub === 'sub' || ESSAY_TYPES.has(q.type)) return null;
     const ext = safeJsonParse(q.extension, q.extension);
     switch (q.type) {
         case Q_TYPE.SingleChoice: {
@@ -3227,15 +3319,15 @@ function buildTrialAnswer(q, attemptIdx = 0) {
         case Q_TYPE.Writing:
         case Q_TYPE.Translate:
         case Q_TYPE.QuestionsAndAnswers:
-            return JSON.stringify({ answer: getRanPhrase(), annex: [] });
+            return null;
 
         default:
             return '';
     }
 }
 
-// 根据服务端返回的 answer 构造标准正确答案提交字符串（strict=true 时禁止随机词兜底，供导出/校验使用）
-function buildCorrectAnswer(q, answerRaw, { strict = false } = {}) {
+// 根据服务端返回的 answer 构造标准正确答案提交字符串，缺少可靠内容时返回空值
+function buildCorrectAnswer(q, answerRaw, { strict = true } = {}) {
     if (answerRaw === undefined || answerRaw === null || answerRaw === '') return null;
     const ext = safeJsonParse(q.extension, q.extension);
 
@@ -3506,9 +3598,11 @@ function validateAnswerAgainstQuestion(q, storedAnswer) {
         case Q_TYPE.Translate:
         case Q_TYPE.QuestionsAndAnswers: {
             const obj = typeof storedAnswer === 'object' ? storedAnswer : safeJsonParse(storedAnswer, null);
-            const text = String(obj?.answer || '').trim();
+            const text = typeof obj?.answer === 'string' ? stripHtml(obj.answer).trim() : '';
             if (!text) return { ok: false, reason: '主观题参考答案为空' };
-            if (RANDOM_PHRASE_SET.has(text)) return { ok: false, reason: '疑似混入脚本随机短语' };
+            if (phrases.some(p => p.toLowerCase() === text.replace(/\s+/g, ' ').toLowerCase())) {
+                return { ok: false, reason: '文本包含旧版随机短语' };
+            }
             return { ok: true };
         }
 
@@ -3687,6 +3781,43 @@ async function buildOralAnswer(q, onStatus, shouldStop) {
     return '';
 }
 
+function isSubjective(q) {
+    return q.obSub === 'sub' || ESSAY_TYPES.has(q.type);
+}
+
+function validKnownAnswer(q, answer) {
+    if (answer == null || !String(answer).trim()) return false;
+    try {
+        const stored = toStoredBankAnswer(answer, q.type);
+        if (ESSAY_TYPES.has(q.type) && typeof stored?.answer !== 'string') return false;
+        return validateAnswerAgainstQuestion(q, stored).ok;
+    } catch { return false; }
+}
+
+// 只统计本次平台返回的明确判定。缺少判定时不能沿用上次的分数。
+function gradeReceipt(questions, items) {
+    const objectives = questions.filter(q => !isSubjective(q) && !ORAL_TYPES.has(q.type));
+    const byId = new Map();
+    for (const item of Array.isArray(items) ? items : []) {
+        if (item?.questionId == null) continue;
+        const id = String(item.questionId);
+        byId.set(id, byId.has(id) ? null : item.answerStatus);
+    }
+    let rightCount = 0;
+    let missingCount = 0;
+    for (const q of objectives) {
+        const status = byId.get(String(q.id));
+        if (status === 1) rightCount++;
+        else if (status == null) missingCount++;
+    }
+    const totalObjective = objectives.length;
+    const hasOther = questions.length > totalObjective;
+    const status = missingCount ? 'pending'
+        : rightCount < totalObjective ? 'partial'
+        : hasOther || !totalObjective ? 'submitted' : 'done';
+    return { status, rightCount, totalObjective, missingCount };
+}
+
 function isEchoCompleted(echo, leaves) {
     if (!echo || !echo.answerCount || echo.answerCount <= 0) return false;
     const ansMap = new Map((echo.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
@@ -3697,7 +3828,7 @@ function isEchoCompleted(echo, leaves) {
         if (!rec) return false;
         const userAns = rec.overWriteUserAnswer || rec.userAnswer || '';
         if (!userAns) return false;
-        if (q.obSub === 'ob' && !ORAL_TYPES.has(q.type) && rec.answerStatus !== 1) {
+        if (!isSubjective(q) && !ORAL_TYPES.has(q.type) && rec.answerStatus !== 1) {
             return false;
         }
     }
@@ -3745,21 +3876,78 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
 
     // 检查是否已完成且不需要重做
     if (!user_config.redo && isEchoCompleted(echo, leaves)) {
-        if (onStepStatus) onStepStatus('该题已完成，自动跳过');
-        return { status: 'already-done' };
+        const previous = gradeReceipt(leaves, echo.questionAnswerItemVOList);
+        const status = previous.status === 'done' ? 'already-done' : 'already-submitted';
+        if (onStepStatus) onStepStatus('已存在作答记录，已跳过');
+        return { ...previous, status };
     }
 
+    const answerRecordMap = new Map();
+    mergeAnswerItems(answerRecordMap, echo.questionAnswerItemVOList);
+    const objectiveLeaves = leaves.filter(q => !isSubjective(q) && !ORAL_TYPES.has(q.type));
+    const subjectiveLeaves = leaves.filter(q => isSubjective(q) && !ORAL_TYPES.has(q.type));
+    const manual = message => {
+        if (onStepStatus) onStepStatus(message);
+        return { status: 'manual', message };
+    };
+    if (!user_config.autorecord && leaves.some(q => ORAL_TYPES.has(q.type))) {
+        return { status: 'skipped' };
+    }
+    const nonOralLeaves = [...objectiveLeaves, ...subjectiveLeaves];
+    const bankAnswerMap = new Map();
+    if (user_config.answerMode === 'bank' && questionBank && questionBank.count > 0) {
+        for (const q of nonOralLeaves) {
+            const hit = lookupQuestionAnswer(questionBank, q);
+            if (hit && validKnownAnswer(q, hit.answer)) {
+                bankAnswerMap.set(Number(q.id), hit);
+            }
+        }
+    }
+    // 同组缺一题也不允许用随机文本补齐。此检查早于重闯和录音处理。
+    for (const q of nonOralLeaves) {
+        if (!isSubjective(q) && user_config.autotryerr) continue;
+        const rec = answerRecordMap.get(Number(q.id));
+        const official = buildCorrectAnswer(q, rec?.answer, { strict: true });
+        const prior = !isSubjective(q) && rec?.answerStatus === 1 && (rec.overWriteUserAnswer || rec.userAnswer);
+        if (!bankAnswerMap.has(Number(q.id)) && !validKnownAnswer(q, official) && !(prior && validKnownAnswer(q, prior))) {
+            return manual(isSubjective(q) ? '缺少有效的主观题答案，请手动作答' : '自动试错已关闭，缺少可信答案，未提交');
+        }
+    }
+    const safeItems = (items, allowTrial = false) => (
+        items.length === leaves.length && items.every((item, index) => {
+            const q = leaves[index];
+            if (!item || item.questionId !== Number(q.id) || !String(item.userAnswer ?? '').trim()) return false;
+            if (ORAL_TYPES.has(q.type)) return item.userAnswer !== '[]';
+            if (allowTrial && user_config.autotryerr && !isSubjective(q)) return true;
+            return validKnownAnswer(q, item.userAnswer);
+        })
+    );
+    let latestReceipt = null;
+    const recordReceipt = items => {
+        latestReceipt = gradeReceipt(leaves, items);
+        if (Array.isArray(items)) mergeAnswerItems(answerRecordMap, items);
+    };
+    const showReceipt = () => {
+        const receipt = latestReceipt || gradeReceipt(leaves, []);
+        const { status, rightCount, totalObjective } = receipt;
+        if (onStepStatus) {
+            const scores = totalObjective ? `客观题确认正确 ${rightCount}/${totalObjective}` : '';
+            onStepStatus(status === 'pending' ? `${scores}，判分不完整` :
+                status === 'partial' ? `${scores}，请核对错题` :
+                status === 'submitted' ? '已提交，主观题或口语成绩请以平台为准' : scores);
+        }
+        return receipt;
+    };
+
+    checkNotStopped();
+    if (shouldStop?.()) throw new Error('STOPPED');
     // 闯关模式下若已提交过且要重做，先触发 rechallenge
     if (courseDetail?.learnMode === 2 && echo.answerCount > 0) {
         try {
             await startRechallenge(bizId, catalogId, apiOpts);
             await sleep(500);
-        } catch {}
+        } catch { checkNotStopped(); }
     }
-
-    const answerRecordMap = new Map();
-    mergeAnswerItems(answerRecordMap, echo.questionAnswerItemVOList);
-
     // 准备口语子题答案（只评测一次并缓存，避免试错循环重复打 Chivox）
     const oralAnswerCache = new Map();
     for (const q of leaves) {
@@ -3772,33 +3960,18 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             oralAnswerCache.set(Number(q.id), ansStr);
         }
     }
-
-    const objectiveLeaves = leaves.filter((q) => q.obSub !== 'sub' && !ORAL_TYPES.has(q.type));
-    const subjectiveLeaves = leaves.filter((q) => q.obSub === 'sub' && !ORAL_TYPES.has(q.type));
-
-    // 纯口语题：直接提交一次即可拿到高分！
+    // 口语提交回执不作为客观题全对的依据。
     if (objectiveLeaves.length === 0 && subjectiveLeaves.length === 0 && oralAnswerCache.size > 0) {
         if (onStepStatus) onStepStatus('提交口语评测结果...');
         const questionItemList = leaves.map((q) => ({
             questionId: Number(q.id),
             userAnswer: oralAnswerCache.get(Number(q.id)) || ''
         }));
+        if (!safeItems(questionItemList)) return manual('口语答案不完整，未提交');
         await submitExerciseAnswer({ bizId, contentType, catalogId, contentId, questionItemList }, apiOpts);
         await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
         if (onStepStatus) onStepStatus('口语题提交成功');
-        return { status: 'done' };
-    }
-
-    // 题库模式：优先查询云端 / 本地题库答案（命中则直接 1 次提交满分，未命中自动回退试错）
-    const nonOralLeaves = [...objectiveLeaves, ...subjectiveLeaves];
-    const bankAnswerMap = new Map();
-    if (user_config.answerMode === 'bank' && questionBank && questionBank.count > 0) {
-        for (const q of nonOralLeaves) {
-            const hit = lookupQuestionAnswer(questionBank, q);
-            if (hit && hit.answer) {
-                bankAnswerMap.set(Number(q.id), hit);
-            }
-        }
+        return { status: 'submitted', rightCount: 0, totalObjective: 0 };
     }
 
     // 确定试错上限
@@ -3815,18 +3988,16 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         return !!buildCorrectAnswer(q, rec.answer);
     });
 
-    const isAllObjectiveCorrect = () => objectiveLeaves.length > 0 && objectiveLeaves.every((q) => {
-        const rec = answerRecordMap.get(Number(q.id));
-        return rec && rec.answerStatus === 1;
-    });
+    const isAllObjectiveCorrect = () => !!latestReceipt && latestReceipt.totalObjective > 0 &&
+        latestReceipt.rightCount === latestReceipt.totalObjective;
 
     let submittedThisRun = false;
     let currentCount = Number(echo.answerCount) || 0;
 
-    // 题库全命中快速通道：零试错直接 1 次提交满分
+    // 所有非口语题都有候选答案时仍需等待平台判定。
     if (nonOralLeaves.length > 0 && bankAnswerMap.size === nonOralLeaves.length) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
-        if (onStepStatus) onStepStatus('题库命中，正在 1 次提交满分...');
+        if (onStepStatus) onStepStatus('正在提交题库答案，等待平台判定…');
         const bankItems = leaves.map((q) => {
             const qid = Number(q.id);
             if (ORAL_TYPES.has(q.type)) {
@@ -3834,30 +4005,31 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             }
             return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
         });
+        if (!safeItems(bankItems)) return manual('答案不完整，未提交');
         const bankRes = await submitExerciseAnswer(
             { bizId, contentType, catalogId, contentId, questionItemList: bankItems },
             apiOpts
         );
         submittedThisRun = true;
         currentCount += 1;
-        mergeAnswerItems(answerRecordMap, bankRes);
+        recordReceipt(bankRes);
 
         if (objectiveLeaves.length === 0 || isAllObjectiveCorrect()) {
             await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
-            if (onStepStatus) onStepStatus('题库命中，1 次提交满分！');
-            return { status: 'done', usedBank: true, rightCount: objectiveLeaves.length, totalObjective: objectiveLeaves.length };
+            return { ...showReceipt(), usedBank: true };
         }
+        if (!user_config.autotryerr || latestReceipt.status === 'pending') return showReceipt();
         console.warn('[QuestionBank] 题库提交后存在未判对客观子题，自动回退试错补答...', objectiveLeaves
             .filter((q) => answerRecordMap.get(Number(q.id))?.answerStatus !== 1)
             .map((q) => ({ qid: q.id, type: q.type, bankAns: bankAnswerMap.get(Number(q.id))?.answer })));
         if (onStepStatus) onStepStatus('题库部分未判对，回退试错补答...');
     } else if (user_config.answerMode === 'bank' && nonOralLeaves.length > 0 && bankAnswerMap.size === 0) {
-        if (onStepStatus) onStepStatus('题库未命中，自动回退试错...');
+        if (onStepStatus) onStepStatus('题库未命中，正在核对已有记录');
     }
 
     // 试错循环（仅在开启自动试错且尚未拿到所有客观题标准答案时执行）
-    if (objectiveLeaves.length > 0 && !hasAllObjectiveAnswers()) {
-        const triesNeeded = user_config.autotryerr ? Math.max(1, maxTrials - currentCount) : 1;
+    if (user_config.autotryerr && objectiveLeaves.length > 0 && !hasAllObjectiveAnswers()) {
+        const triesNeeded = Math.max(0, maxTrials - currentCount);
         for (let t = 0; t < triesNeeded; t++) {
             if (shouldStop && shouldStop()) throw new Error('STOPPED');
             if (onStepStatus) onStepStatus(`第 ${t + 1}/${triesNeeded} 次试错：提交以获取标准答案...`);
@@ -3883,13 +4055,15 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + t) };
             });
 
+            if (!user_config.autotryerr || !safeItems(questionItemList, true)) return manual('试错已关闭或存在空白答案，未继续提交');
             const submitRes = await submitExerciseAnswer(
                 { bizId, contentType, catalogId, contentId, questionItemList },
                 apiOpts
             );
             submittedThisRun = true;
             currentCount += 1;
-            mergeAnswerItems(answerRecordMap, submitRes);
+            recordReceipt(submitRes);
+            if (latestReceipt.status === 'pending') return showReceipt();
 
             // 若 submit 响应未带全 answer，补充查一次 echo
             if (!hasAllObjectiveAnswers() && currentCount >= courseErrNum) {
@@ -3899,8 +4073,7 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
 
             if (isAllObjectiveCorrect()) {
                 await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
-                if (onStepStatus) onStepStatus('试错即全部正确，已完成！');
-                return { status: 'done' };
+                return showReceipt();
             }
 
             if (hasAllObjectiveAnswers()) {
@@ -3919,35 +4092,19 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
             const rec = answerRecordMap.get(qid);
             const suggested = rec ? buildCorrectAnswer(q, rec.answer) : null;
             const bankAns = bankAnswerMap.get(qid)?.answer || null;
-            return { questionId: qid, userAnswer: suggested || bankAns || buildTrialAnswer(q, 0) };
+            return { questionId: qid, userAnswer: suggested || bankAns || null };
         });
+        if (!safeItems(firstItems)) return manual('请手动核对主观题，未提交');
         const res1 = await submitExerciseAnswer({ bizId, contentType, catalogId, contentId, questionItemList: firstItems }, apiOpts);
-        mergeAnswerItems(answerRecordMap, res1);
-
-        // 若平台返回了具体 Suggested answer 且用户开启了自动试错，再用参考答案更新一次
-        if (user_config.autotryerr) {
-            const improved = subjectiveLeaves.some((q) => !!buildCorrectAnswer(q, answerRecordMap.get(Number(q.id))?.answer));
-            if (improved) {
-                if (onStepStatus) onStepStatus('主观题：填入参考答案再次提交...');
-                const secondItems = leaves.map((q) => {
-                    const qid = Number(q.id);
-                    if (ORAL_TYPES.has(q.type)) return { questionId: qid, userAnswer: oralAnswerCache.get(qid) || '' };
-                    const rec = answerRecordMap.get(qid);
-                    const suggested = rec ? buildCorrectAnswer(q, rec.answer) : null;
-                    return { questionId: qid, userAnswer: suggested || firstItems.find((x) => x.questionId === qid)?.userAnswer || '' };
-                });
-                await submitExerciseAnswer({ bizId, contentType, catalogId, contentId, questionItemList: secondItems }, apiOpts);
-            }
-        }
+        recordReceipt(res1);
         await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
-        if (onStepStatus) onStepStatus('主观题已完成');
-        return { status: 'done' };
+        return showReceipt();
     }
 
-    // 最终提交正确答案（含 redo 模式强制重交一次）
+    // 最后一次提交也必须逐项检查，禁止回退到试填内容。
     if (!isAllObjectiveCorrect() || !submittedThisRun) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
-        if (onStepStatus) onStepStatus('正在提交最终正确答案...');
+        if (onStepStatus) onStepStatus('正在核对最终答案…');
 
         const finalItems = leaves.map((q) => {
             const qid = Number(q.id);
@@ -3961,18 +4118,22 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
                 return { questionId: qid, userAnswer: rec.overWriteUserAnswer || rec.userAnswer };
             }
             if (bankAnswerMap.has(qid)) return { questionId: qid, userAnswer: bankAnswerMap.get(qid).answer };
-            return { questionId: qid, userAnswer: buildTrialAnswer(q, currentCount + 1) };
+            return null;
         });
+
+        if (!safeItems(finalItems)) {
+            return latestReceipt ? showReceipt() : manual('答案不完整，未提交');
+        }
 
         const finalRes = await submitExerciseAnswer(
             { bizId, contentType, catalogId, contentId, questionItemList: finalItems },
             apiOpts
         );
-        mergeAnswerItems(answerRecordMap, finalRes);
+        recordReceipt(finalRes);
     }
 
+    if (!isAllObjectiveCorrect()) return showReceipt();
     await submitLearningContent({ courseId: bizId, catalogId, contentId }, apiOpts);
-    const rightCount = objectiveLeaves.filter((q) => answerRecordMap.get(Number(q.id))?.answerStatus === 1).length;
 
     // 若题库曾命中但首次提交未判对，试错拿到真答案后在控制台输出纠偏条目，便于更新题库
     if (bankAnswerMap.size > 0) {
@@ -3997,21 +4158,18 @@ async function solveExerciseBlock({ bizId, contentType, catalogId, contentId, co
         }
     }
 
-    if (onStepStatus) {
-        onStepStatus(objectiveLeaves.length
-            ? `提交完成（客观题正确 ${rightCount}/${objectiveLeaves.length}）`
-            : '提交完成');
-    }
-    return { status: 'done', rightCount, totalObjective: objectiveLeaves.length };
+    return showReceipt();
 }
 
 // 处理当前页面上的音视频/文本学习块
 async function handleMediaAndReadingBlocks({ bizId, catalogId, contentList, onMainStatus, onStepStatus, shouldStop }) {
+    if (!user_config.autodo.includes('auto_video')) return 0;
     const apiOpts = { shouldStop, onStatus: onStepStatus };
     let handled = 0;
 
     for (const item of contentList) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
+        if (!user_config.autodo.includes('auto_video')) break;
         const cid = Number(item.id);
 
         // 文本 / 双语学习页 / 附件：上报内容学习记录
@@ -4021,9 +4179,11 @@ async function handleMediaAndReadingBlocks({ bizId, catalogId, contentList, onMa
             item.type === CONTENT_TYPE_ENUM.Annex
         ) {
             try {
+                if (!user_config.autodo.includes('auto_video') || shouldStop?.()) break;
                 await submitLearningContent({ courseId: bizId, catalogId, contentId: cid }, apiOpts);
                 handled += 1;
             } catch (e) {
+                checkNotStopped();
                 console.warn('[Yun] submitLearningContent (text) warn:', e);
             }
             continue;
@@ -4040,27 +4200,47 @@ async function handleMediaAndReadingBlocks({ bizId, catalogId, contentList, onMa
             if (onMainStatus) onMainStatus('当前内容：音视频学习');
             if (onStepStatus) onStepStatus(`处理音视频块 #${cid}...`);
 
-            // 尝试操作页面上的实际 media 元素推进进度条（静音播放并 seek 到 60%）
+            // 找不到媒体或播放失败时，跳过学习记录。
             try {
                 const host = document.querySelector(`[data-content-id="${cid}"]`);
                 const media = host ? host.querySelector('video, audio') : null;
-                if (media) {
+                if (!media) continue;
+                const wasMuted = media.muted;
+                const wasPaused = media.paused;
+                let pausedByTask = false;
+                const signal = currentSignal();
+                const pauseIfStarted = () => {
+                    if (wasPaused !== false && !pausedByTask) {
+                        pausedByTask = true;
+                        try { media.pause(); } catch {}
+                    }
+                };
+                signal.addEventListener('abort', pauseIfStarted, { once: true });
+                try {
                     media.muted = true;
                     if (Number.isFinite(media.duration) && media.duration > 2) {
                         media.currentTime = Math.max(media.duration * 0.65, media.duration - 2);
                     }
-                    try { await media.play(); } catch {}
-                    await sleep(600);
-                    try { media.pause(); } catch {}
+                    await cancellable((resolve, reject) => {
+                        Promise.resolve(media.play()).then(resolve, reject);
+                    }, signal);
+                    await sleep(600, signal);
+                } finally {
+                    signal.removeEventListener('abort', pauseIfStarted);
+                    pauseIfStarted();
+                    media.muted = wasMuted;
                 }
-            } catch {}
+            } catch { checkNotStopped(); continue; }
 
-            // 确保向后端上报学习完成记录
+            checkNotStopped();
+            // 仅在开关仍有效且任务尚未停止时继续。
+            if (!user_config.autodo.includes('auto_video') || shouldStop?.()) break;
             try {
                 await submitLearningContent({ courseId: bizId, catalogId, contentId: cid }, apiOpts);
                 handled += 1;
                 if (onStepStatus) onStepStatus('音视频学习记录已上报');
             } catch (e) {
+                checkNotStopped();
                 console.warn('[Yun] submitLearningContent (media) warn:', e);
             }
             await sleep(500);
@@ -4117,7 +4297,8 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
             try {
                 questionBank = await loadBookBank(bookId);
             } catch (e) {
-                console.warn('[QuestionBank] 加载题库失败，将自动回退试错模式:', e);
+                checkNotStopped();
+                console.warn('[QuestionBank] 加载失败，将按当前试错设置处理', e);
             }
         }
     }
@@ -4127,6 +4308,15 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
     let doneCount = 0;
     let alreadyDoneCount = 0;
     let skippedCount = 0;
+
+    let submittedCount = 0;
+    let lastConfirmedExercise = 0;
+    let rightCount = 0;
+    let totalObjective = 0;
+    const pageResult = (ok, reason = '') => ({
+        ok, reason, catalogId, doneCount, alreadyDoneCount, skippedCount, submittedCount,
+        mediaHandled, rightCount, totalObjective, courseDetail
+    });
 
     for (let i = 0; i < exercises.length; i++) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
@@ -4143,12 +4333,34 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
             onStepStatus,
             shouldStop
         });
-        if (res.status === 'done') doneCount += 1;
-        else if (res.status === 'already-done') alreadyDoneCount += 1;
-        else if (res.status === 'skipped') skippedCount += 1;
+        checkNotStopped();
+        rightCount += res.rightCount || 0;
+        totalObjective += res.totalObjective || 0;
+        if (res.status === 'done') {
+            doneCount++;
+            lastConfirmedExercise = Number(ex.id);
+        } else if (res.status === 'already-done') {
+            alreadyDoneCount++;
+        } else if (res.status === 'submitted' || res.status === 'already-submitted') {
+            submittedCount++;
+        } else if (res.status === 'skipped') {
+            skippedCount++;
+        } else {
+            const details = {
+                partial: '存在错题，请手动核对',
+                pending: '判分信息不完整，请核对平台记录',
+                manual: res.message || '缺少有效答案，需手动作答',
+                empty: '未读取到题目，请手动核对'
+            };
+            if (onMainStatus) onMainStatus('已暂停，当前页需核对');
+            const score = res.totalObjective ? `（本组客观题确认正确 ${res.rightCount}/${res.totalObjective}）` : '';
+            if (onStepStatus) onStepStatus((details[res.status] || '结果未确认') + score);
+            return pageResult(false, res.status || 'unknown');
+        }
         if (i < exercises.length - 1) await sleep(1500);
     }
 
+    checkNotStopped();
     // 3. 闯关模式刷新闯关状态并解锁下一关
     if (readerType !== 'textbook' && courseDetail?.learnMode === 2) {
         try {
@@ -4158,37 +4370,39 @@ async function doNewPage({ onMainStatus, onStepStatus, shouldStop, refreshUi = f
 
     // 4. 实时刷新目录侧栏进度圆环（0% → ✓ / 100%），无需手动刷新整页
     if (doneCount > 0 || mediaHandled > 0) {
-        const lastContentId = exercises.length
-            ? Number(exercises[exercises.length - 1].id)
-            : (contentList.length ? Number(contentList[contentList.length - 1].id) : 0);
+        const lastContentId = lastConfirmedExercise;
         await refreshSidebarProgress({ bizId, readerType, catalogId, lastContentId, apiOpts });
     }
 
+    checkNotStopped();
     // 保持页面活跃（由站点自身每 10 秒定时器上报学时，避免额外重复 POST 触发 516）
     pokeActivity();
 
-    // 5. 若是单页手动模式且执行了提交，刷新页面视图立即显示绿色正确状态
+    // 只在操作结束后刷新视图，保留真实判分状态。
     if (refreshUi && (doneCount > 0 || mediaHandled > 0)) {
         if (onStepStatus) onStepStatus('刷新页面作答状态...');
         await refreshCurrentPageView();
         if (onStepStatus) onStepStatus('');
     }
 
-    if (exercises.length === 0 && mediaHandled === 0) {
-        if (onMainStatus) onMainStatus('本页无题目（静态展示页）');
-        return { ok: true, catalogId, doneCount: 0, alreadyDoneCount: 0, skippedCount: 0, courseDetail };
+    const summary = [];
+    if (totalObjective) summary.push(`客观题确认正确 ${rightCount}/${totalObjective}`);
+    if (submittedCount) summary.push(`${submittedCount} 组已提交，成绩待核对`);
+    if (skippedCount) summary.push(`跳过 ${skippedCount} 组`);
+    if (mediaHandled) summary.push(`处理学习内容 ${mediaHandled} 项`);
+    if (onMainStatus) onMainStatus(!summary.length ? '当前页没有要处理的内容' :
+        (skippedCount || submittedCount ? '当前页仍有待核对内容' : '当前页处理结束'));
+    if (onStepStatus) onStepStatus(summary.join(' · '));
+    if (skippedCount && (user_config.autostop || (!doneCount && !alreadyDoneCount && !submittedCount && !mediaHandled))) {
+        return pageResult(false, 'skipped');
     }
-
-    if (skippedCount > 0 && doneCount === 0 && alreadyDoneCount === 0 && mediaHandled === 0) {
-        return { ok: false, reason: 'skipped', catalogId, doneCount, alreadyDoneCount, skippedCount, courseDetail };
-    }
-
-    return { ok: true, catalogId, doneCount, alreadyDoneCount, skippedCount, courseDetail };
+    return pageResult(true);
 }
 
 // 导出整本书已获得的正确答案（纯只读 GET 遍历 + 严格质检，零 POST 零风控，不含课文原文与隐私）
 async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop } = {}) {
     const route = parseReaderRoute();
+    checkNotStopped();
     if (!route || route.readerType === 'textbook') {
         if (onMainStatus) onMainStatus('请先进入课程学习页面再导出题库');
         return { ok: false, reason: 'not-course' };
@@ -4293,6 +4507,7 @@ async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop
                     continue;
                 }
 
+                checkNotStopped();
                 const qidKey = String(q.id);
                 if (!rawQuestions[qidKey]) {
                     extractedCount += 1;
@@ -4362,17 +4577,12 @@ async function exportCourseQuestionBank({ onMainStatus, onStepStatus, shouldStop
     };
 }
 
-// 本地两阶段校验题库：
-// 阶段 1：纯只读 GET 交叉核验（结构/idx/防随机词 + 对照当前账号满分记录与官方答案候选集）
-// 阶段 2：若存在疑点题，由用户显式确认是否仅对疑点题提交接口实测验证；
-//        若实测判错，自动提取/试错拿回真答案并立即帮用户账号改回满分（绝不破坏原成绩），
-//        最后导出疑点/错题修复补丁 patch_<bookId>.json（可直接合并修复仓库题库）
+// 只读校验。只比对已有记录，允许下载本地报告。
 async function verifyCourseQuestionBank({
     onMainStatus,
     onStepStatus,
     shouldStop,
-    confirmLiveProbe,
-    confirmDownloadPatch
+    confirmDownloadReport
 } = {}) {
     const route = parseReaderRoute();
     if (!route || route.readerType === 'textbook') {
@@ -4381,7 +4591,7 @@ async function verifyCourseQuestionBank({
     }
 
     const { bizId, contentType } = route;
-    const apiOpts = { shouldStop, onStatus: onStepStatus };
+    const apiOpts = { readOnly: true, shouldStop, onStatus: onStepStatus };
     if (onMainStatus) onMainStatus('正在加载当前教程题库...');
     if (onStepStatus) onStepStatus('读取课程详情与题库缓存...');
 
@@ -4410,11 +4620,11 @@ async function verifyCourseQuestionBank({
     const invalidList = [];   // { qid, type, reason, catalogId, contentId }
     const suspectList = [];   // { qid, type, reason, catalogId, contentId, pageTitle, q, entry }
     const seenBankIds = new Set();
-    const correctedMap = new Map(); // qidStr -> new clean entry
+    let unreadableCount = 0;
     let missingInBankCount = 0;
 
     // =========================================
-    // 阶段 1：纯只读 GET 交叉核验（零 POST 零风控）
+    // 读取现有记录，不改动任何作答或进度。
     // =========================================
     for (let i = 0; i < targetPages.length; i++) {
         if (shouldStop && shouldStop()) throw new Error('STOPPED');
@@ -4429,6 +4639,7 @@ async function verifyCourseQuestionBank({
             contents = await getChapterContent(bizId, page.id, contentType, apiOpts);
         } catch (e) {
             if (e?.message === 'STOPPED') throw e;
+            unreadableCount += 1;
             continue;
         }
 
@@ -4440,6 +4651,7 @@ async function verifyCourseQuestionBank({
                 echo = await getExerciseEcho(Number(ex.id), bizId, contentType, apiOpts);
             } catch (e) {
                 if (e?.message === 'STOPPED') throw e;
+                unreadableCount += 1;
                 continue;
             }
             const leaves = flattenLeafQuestions(echo?.questionVOList || []);
@@ -4499,6 +4711,7 @@ async function verifyCourseQuestionBank({
         verifiedCount: verifiedIds.size,
         suspectCount: suspectList.length,
         invalidCount: invalidList.length,
+        unreadableCount,
         missingInBankCount,
         invalidItems: invalidList,
         suspectItems: suspectList.map(({ qid, type, reason, catalogId, contentId, pageTitle }) => ({
@@ -4506,373 +4719,22 @@ async function verifyCourseQuestionBank({
         }))
     };
     console.log('[QuestionBank 只读校验报告]', report);
-
-    // =========================================
-    // 阶段 2：用户自主确认是否对疑点题提交接口实测（含失败自动恢复原账号正确答案）
-    // =========================================
-    let livePassedCount = 0;
-    let liveFailedCount = 0;
-    let liveSkippedCount = 0;
-    let restoredQuestionCount = 0;
-    const failedRestoreIds = [];
-    const courseErrNum = Math.max(1, Number(courseDetail?.errorNumShow) || 1);
-
-    if (suspectList.length > 0 && typeof confirmLiveProbe === 'function') {
-        const blockMap = new Map();
-        for (const item of suspectList) {
-            const key = `${item.catalogId}:${item.contentId}`;
-            if (!blockMap.has(key)) {
-                blockMap.set(key, { catalogId: item.catalogId, contentId: item.contentId, items: [] });
-            }
-            blockMap.get(key).items.push(item);
-        }
-        const suspectBlocks = Array.from(blockMap.values());
-        const shouldProbe = await confirmLiveProbe({
-            bookId,
-            bookTitle,
-            bankVersion: bank.bankVersion || '',
-            learnMode: courseDetail?.learnMode,
-            verifiedCount: verifiedIds.size,
-            suspectCount: suspectList.length,
-            invalidCount: invalidList.length,
-            blockCount: suspectBlocks.length,
-            sampleItems: suspectList.slice(0, 6)
-        });
-
-        if (shouldProbe) {
-            for (let b = 0; b < suspectBlocks.length; b++) {
-                if (shouldStop && shouldStop()) throw new Error('STOPPED');
-                const blk = suspectBlocks[b];
-                if (onMainStatus) onMainStatus(`接口实测疑点 (${b + 1}/${suspectBlocks.length} 组)`);
-                if (onStepStatus) {
-                    onStepStatus(`通过 ${livePassedCount} · 纠偏 ${correctedMap.size} · 已恢复 ${restoredQuestionCount}`);
-                }
-
-                let echo;
-                try {
-                    echo = await getExerciseEcho(blk.contentId, bizId, contentType, apiOpts);
-                } catch (e) {
-                    if (e?.message === 'STOPPED') throw e;
-                    liveSkippedCount += blk.items.length;
-                    continue;
-                }
-                const leaves = flattenLeafQuestions(echo?.questionVOList || []);
-                const existingAnsMap = new Map((echo?.questionAnswerItemVOList || []).map((a) => [Number(a.questionId), a]));
-                const suspectIdSet = new Set(blk.items.map((x) => Number(x.qid)));
-
-                // 若同一习题块混有未作答口语子题，避免破坏口语数据，跳过该组实测
-                const hasMissingOral = leaves.some((q) => {
-                    if (!ORAL_TYPES.has(q.type)) return false;
-                    const r = existingAnsMap.get(Number(q.id));
-                    return !(r?.overWriteUserAnswer || r?.userAnswer);
-                });
-                if (hasMissingOral) {
-                    liveSkippedCount += blk.items.length;
-                    continue;
-                }
-
-                // 闯关模式下重测需先触发 rechallenge
-                if (courseDetail?.learnMode === 2 && echo.answerCount > 0) {
-                    try {
-                        await startRechallenge(bizId, blk.catalogId, apiOpts);
-                        await sleep(400);
-                    } catch {}
-                }
-
-                // 构造实测提交：疑点题用题库答案实测；非疑点且原账号已满分题保留原满分答案更稳妥
-                const probeItems = leaves.map((q) => {
-                    const qid = Number(q.id);
-                    const oldRec = existingAnsMap.get(qid);
-                    const oldAns = oldRec?.overWriteUserAnswer || oldRec?.userAnswer || '';
-                    if (ORAL_TYPES.has(q.type)) {
-                        return { questionId: qid, userAnswer: oldAns };
-                    }
-                    const bankEntry = bank.byId.get(String(qid));
-                    if (suspectIdSet.has(qid) && bankEntry) {
-                        return { questionId: qid, userAnswer: serializeAnswer(sanitizeStoredAnswer(q.type, bankEntry.answer)) };
-                    }
-                    if (oldRec?.answerStatus === 1 && oldAns) {
-                        return { questionId: qid, userAnswer: oldAns };
-                    }
-                    if (bankEntry) {
-                        return { questionId: qid, userAnswer: serializeAnswer(sanitizeStoredAnswer(q.type, bankEntry.answer)) };
-                    }
-                    return { questionId: qid, userAnswer: oldAns || buildTrialAnswer(q, 0) };
-                });
-
-                const submitRes = await submitExerciseAnswer(
-                    { bizId, contentType, catalogId: blk.catalogId, contentId: blk.contentId, questionItemList: probeItems },
-                    apiOpts
-                );
-                let attemptCount = (Number(echo.answerCount) || 0) + 1;
-                const latestMap = new Map();
-                mergeAnswerItems(latestMap, echo.questionAnswerItemVOList);
-                mergeAnswerItems(latestMap, submitRes);
-                const probeResMap = new Map((submitRes || []).map((a) => [Number(a.questionId), a]));
-
-                const failedSuspectItems = [];
-                for (const item of blk.items) {
-                    const r = probeResMap.get(Number(item.qid));
-                    const isSub = item.q.obSub === 'sub';
-                    if (isSub || r?.answerStatus === 1) {
-                        livePassedCount += 1;
-                        verifiedIds.add(String(item.qid));
-                    } else {
-                        liveFailedCount += 1;
-                        failedSuspectItems.push(item);
-                    }
-                }
-
-                // 检查整组是否有任何客观题实测判错或被从满分改错（只要有，就必须帮用户改回正确答案！）
-                const failedObjectiveLeaves = leaves.filter((q) => {
-                    if (ORAL_TYPES.has(q.type) || q.obSub === 'sub') return false;
-                    const r = probeResMap.get(Number(q.id));
-                    return r?.answerStatus !== 1;
-                });
-
-                if (failedObjectiveLeaves.length > 0) {
-                    // 1. 尝试为每道判错题收集真实正确答案（优先响应标准答案 -> 原账号已满分答案 -> 必要时补试错拿标准答案）
-                    const resolveTrueAnswer = (q) => {
-                        const qid = Number(q.id);
-                        const cur = latestMap.get(qid);
-                        const official = cur ? buildCorrectAnswer(q, cur.answer, { strict: true }) : null;
-                        if (official) return official;
-                        const oldRec = existingAnsMap.get(qid);
-                        if (oldRec?.answerStatus === 1 && (oldRec.overWriteUserAnswer || oldRec.userAnswer)) {
-                            return String(oldRec.overWriteUserAnswer || oldRec.userAnswer);
-                        }
-                        const oldOfficial = oldRec ? buildCorrectAnswer(q, oldRec.answer, { strict: true }) : null;
-                        if (oldOfficial) return oldOfficial;
-                        return null;
-                    };
-
-                    // 若为未作答账号且 1 次试错尚未显答，自动补试错至显答阈值拿回标准答案
-                    const maxExtraTries = Math.min(Math.max(0, courseErrNum - attemptCount + 1), 5);
-                    for (let extra = 0; extra < maxExtraTries; extra++) {
-                        const stillMissing = failedObjectiveLeaves.some((q) => !resolveTrueAnswer(q));
-                        if (!stillMissing) break;
-                        if (shouldStop && shouldStop()) throw new Error('STOPPED');
-                        if (onStepStatus) onStepStatus(`实测判错，正在补试错拿回标准答案 (${extra + 1}/${maxExtraTries})...`);
-
-                        const trialItems = leaves.map((q) => {
-                            const qid = Number(q.id);
-                            const oldRec = existingAnsMap.get(qid);
-                            const oldAns = oldRec?.overWriteUserAnswer || oldRec?.userAnswer || '';
-                            if (ORAL_TYPES.has(q.type)) return { questionId: qid, userAnswer: oldAns };
-                            const known = resolveTrueAnswer(q);
-                            if (known) return { questionId: qid, userAnswer: known };
-                            const cur = latestMap.get(qid);
-                            if (cur?.answerStatus === 1 && (cur.overWriteUserAnswer || cur.userAnswer)) {
-                                return { questionId: qid, userAnswer: cur.overWriteUserAnswer || cur.userAnswer };
-                            }
-                            return { questionId: qid, userAnswer: buildTrialAnswer(q, attemptCount + extra) };
-                        });
-                        const trialRes = await submitExerciseAnswer(
-                            { bizId, contentType, catalogId: blk.catalogId, contentId: blk.contentId, questionItemList: trialItems },
-                            apiOpts
-                        );
-                        attemptCount += 1;
-                        mergeAnswerItems(latestMap, trialRes);
-
-                        if (failedObjectiveLeaves.some((q) => !resolveTrueAnswer(q)) && attemptCount >= courseErrNum) {
-                            try {
-                                const reEcho = await getExerciseEcho(blk.contentId, bizId, contentType, apiOpts);
-                                mergeAnswerItems(latestMap, reEcho?.questionAnswerItemVOList);
-                            } catch {}
-                        }
-                    }
-
-                    // 2. 立即构造恢复提交，帮用户账号改回 100% 正确答案
-                    const trueAnsMap = new Map();
-                    for (const q of failedObjectiveLeaves) {
-                        const ans = resolveTrueAnswer(q);
-                        if (ans) trueAnsMap.set(Number(q.id), ans);
-                    }
-
-                    if (trueAnsMap.size > 0) {
-                        if (onStepStatus) onStepStatus(`实测发现错题，正在帮账号恢复正确答案...`);
-                        if (courseDetail?.learnMode === 2) {
-                            try {
-                                await startRechallenge(bizId, blk.catalogId, apiOpts);
-                                await sleep(400);
-                            } catch {}
-                        }
-                        const restoreItems = leaves.map((q) => {
-                            const qid = Number(q.id);
-                            const oldRec = existingAnsMap.get(qid);
-                            const oldAns = oldRec?.overWriteUserAnswer || oldRec?.userAnswer || '';
-                            if (ORAL_TYPES.has(q.type)) return { questionId: qid, userAnswer: oldAns };
-                            if (trueAnsMap.has(qid)) return { questionId: qid, userAnswer: trueAnsMap.get(qid) };
-                            const cur = probeResMap.get(qid);
-                            if (cur?.answerStatus === 1 && (cur.overWriteUserAnswer || cur.userAnswer)) {
-                                return { questionId: qid, userAnswer: cur.overWriteUserAnswer || cur.userAnswer };
-                            }
-                            if (oldRec?.answerStatus === 1 && oldAns) {
-                                return { questionId: qid, userAnswer: oldAns };
-                            }
-                            return { questionId: qid, userAnswer: oldAns || probeItems.find((x) => x.questionId === qid)?.userAnswer || '' };
-                        });
-
-                        const restoreRes = await submitExerciseAnswer(
-                            { bizId, contentType, catalogId: blk.catalogId, contentId: blk.contentId, questionItemList: restoreItems },
-                            apiOpts
-                        );
-                        const restoreResMap = new Map((restoreRes || []).map((a) => [Number(a.questionId), a]));
-                        mergeAnswerItems(latestMap, restoreRes);
-
-                        for (const q of failedObjectiveLeaves) {
-                            const qid = Number(q.id);
-                            const rr = restoreResMap.get(qid);
-                            if (rr?.answerStatus === 1) {
-                                restoredQuestionCount += 1;
-                                const restoredStr = rr.overWriteUserAnswer || rr.userAnswer || trueAnsMap.get(qid);
-                                const restoredStored = toStoredBankAnswer(restoredStr, q.type);
-                                if (suspectIdSet.has(qid) && validateAnswerAgainstQuestion(q, restoredStored).ok) {
-                                    correctedMap.set(String(qid), {
-                                        type: q.type,
-                                        answer: restoredStored,
-                                        hash: computeQuestionHash(q),
-                                        verified: true,
-                                        corrected: true
-                                    });
-                                    console.warn(`[QuestionBank 实测纠偏并已恢复] #${qid} 已帮账号改回满分并写入修复补丁:`, restoredStored);
-                                }
-                            } else {
-                                failedRestoreIds.push(qid);
-                                console.error(`[QuestionBank 恢复警告] #${qid} 恢复提交后仍未判满分`, rr);
-                            }
-                        }
-                    } else {
-                        for (const item of failedSuspectItems) {
-                            failedRestoreIds.push(item.qid);
-                            console.error(`[QuestionBank 实测失败] #${item.qid} 提交未判对且未能拿到标准答案`);
-                        }
-                    }
-
-                    await submitLearningContent({ courseId: bizId, catalogId: blk.catalogId, contentId: blk.contentId }, apiOpts);
-                    if (courseDetail?.learnMode === 2) {
-                        try { await loadChallengeResult(bizId, blk.catalogId, apiOpts); } catch {}
-                    }
-                    await refreshSidebarProgress({
-                        bizId,
-                        readerType: route.readerType,
-                        catalogId: blk.catalogId,
-                        lastContentId: blk.contentId,
-                        apiOpts
-                    });
-                } else {
-                    // 全部实测通过，也补报一次学习完成确保进度 100%
-                    await submitLearningContent({ courseId: bizId, catalogId: blk.catalogId, contentId: blk.contentId }, apiOpts);
-                    if (courseDetail?.learnMode === 2) {
-                        try { await loadChallengeResult(bizId, blk.catalogId, apiOpts); } catch {}
-                    }
-                }
-            }
-        }
+    checkNotStopped();
+    if (shouldStop?.()) throw new Error('STOPPED');
+    if (onMainStatus) onMainStatus(unreadableCount ? '只读校验未完整读取' : '只读校验结束');
+    if (onStepStatus) onStepStatus(`匹配 ${verifiedIds.size} · 疑点 ${suspectList.length} · 异常 ${invalidList.length} · 读取失败 ${unreadableCount}`);
+    if (confirmDownloadReport && await confirmDownloadReport(report)) {
+        checkNotStopped();
+        if (shouldStop?.()) throw new Error('STOPPED');
+        downloadJsonFile(`review_${bookId}.json`, report);
     }
-
-    // =========================================
-    // 阶段 3：汇总结果；仅在存在疑点/错题/脏数据时导出修复补丁并启用本地修正，全部无误时绝不写入本地题库
-    // =========================================
-    const unresolvedSuspectItems = suspectList.filter((item) => {
-        const k = String(item.qid);
-        return !verifiedIds.has(k) && !correctedMap.has(k);
-    });
-
-    const totalPassed = verifiedIds.size;
-    const unresolvedSuspects = unresolvedSuspectItems.length;
-    const hasPatchContent = correctedMap.size > 0 || invalidList.length > 0 || unresolvedSuspects > 0;
-
-    if (!hasPatchContent) {
-        if (onMainStatus) onMainStatus(`校验通过：实证 ${totalPassed} 题 · 0 疑点 · 0 异常`);
-        if (onStepStatus) onStepStatus('全部命中题目均无误，继续保持当前题库');
-    } else {
-        const summaryText = `校验完成：实证 ${totalPassed} · 纠偏 ${correctedMap.size} · 疑点 ${unresolvedSuspects} · 脏数据 ${invalidList.length}`;
-        if (onMainStatus) onMainStatus(summaryText);
-        if (onStepStatus) {
-            if (restoredQuestionCount > 0) {
-                onStepStatus(`已自动帮账号恢复 ${restoredQuestionCount} 道错题为满分，可导出补丁修复仓库`);
-            } else if (correctedMap.size > 0) {
-                onStepStatus(`已纠偏 ${correctedMap.size} 题，可导出补丁 JSON 合并修复仓库`);
-            } else {
-                onStepStatus('疑点/异常清单已输出至 F12 控制台，可导出补丁分析');
-            }
-        }
-    }
-
-    if (hasPatchContent && typeof confirmDownloadPatch === 'function') {
-        const shouldSavePatch = await confirmDownloadPatch({
-            bookId,
-            bookTitle,
-            bankVersion: bank.bankVersion || '',
-            correctedCount: correctedMap.size,
-            removedInvalid: invalidList.length,
-            unresolvedSuspects,
-            restoredQuestionCount,
-            failedRestoreCount: failedRestoreIds.length
-        });
-        if (shouldSavePatch) {
-            const sortedCorrected = Object.fromEntries(
-                Array.from(correctedMap.entries()).sort((a, b) => Number(a[0]) - Number(b[0]))
-            );
-            const removedIds = invalidList
-                .map((x) => String(x.qid))
-                .sort((a, b) => Number(a) - Number(b));
-            const patchObj = {
-                schemaVersion: 1,
-                isPatch: true,
-                bookId,
-                bookTitle: bookTitle || bank.bookTitle || '',
-                questionBankId,
-                ...(bank.bankVersion ? { baseBankVersion: bank.bankVersion } : {}),
-                updatedAt: new Date().toISOString().slice(0, 10),
-                questionCount: Object.keys(sortedCorrected).length,
-                removedQuestionIds: removedIds,
-                ...(unresolvedSuspectItems.length > 0 ? {
-                    unresolvedSuspects: unresolvedSuspectItems.map((x) => ({
-                        qid: x.qid,
-                        type: x.type,
-                        reason: x.reason,
-                        catalogId: x.catalogId,
-                        contentId: x.contentId,
-                        pageTitle: x.pageTitle,
-                        bankAnswer: x.entry.answer
-                    }))
-                } : {}),
-                questions: sortedCorrected
-            };
-            const patchFilename = `patch_${bookId}.json`;
-            downloadJsonFile(patchFilename, patchObj);
-            // 仅当存在实际纠偏或需删脏数据时，自动应用本地补丁层立即生效
-            if (correctedMap.size > 0 || removedIds.length > 0) {
-                try {
-                    await importLocalBankJson(JSON.stringify(patchObj), bookId);
-                } catch {}
-                if (onStepStatus) onStepStatus(`已导出 ${patchFilename} 并自动启用本地修复补丁`);
-            } else {
-                if (onStepStatus) onStepStatus(`已导出疑点分析文件 ${patchFilename}（未改动当前题库）`);
-            }
-        }
-    }
-
-    return {
-        ok: true,
-        bookId,
-        verifiedCount: totalPassed,
-        suspectCount: unresolvedSuspects,
-        invalidCount: invalidList.length,
-        livePassedCount,
-        liveFailedCount,
-        liveSkippedCount,
-        correctedCount: correctedMap.size,
-        restoredQuestionCount,
-        failedRestoreCount: failedRestoreIds.length
-    };
+    return { ...report, ok: unreadableCount === 0 };
 }
 
-;// CONCATENATED MODULE: ./src/assets/yun.css.txt
+;// ./src/assets/yun.css.txt
 const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76px;\n    right: 24px;\n    width: 268px;\n    padding: 12px 14px;\n    background: rgba(255, 255, 255, 0.96);\n    border: 1px solid #d9d9e8;\n    border-radius: 10px;\n    box-shadow: 0 8px 28px rgba(48, 47, 141, 0.16);\n    z-index: 99999;\n    font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n    font-size: 12px;\n    color: #222;\n    line-height: 1.45;\n    box-sizing: border-box;\n    backdrop-filter: blur(8px);\n}\n\n.yunPanel * {\n    box-sizing: border-box;\n}\n\n.yunPanel.yun-collapsed {\n    width: auto;\n    padding: 8px 12px;\n}\n\n.yunPanel.yun-collapsed .yun-body {\n    display: none;\n}\n\n.yunPanel .yun-body {\n    max-height: calc(100vh - 110px);\n    overflow-y: auto;\n    padding-right: 2px;\n}\n\n.yunPanel .yun-header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    cursor: grab;\n    user-select: none;\n    margin-bottom: 8px;\n    padding-bottom: 6px;\n    border-bottom: 1px solid #ececf5;\n}\n\n.yunPanel.yun-collapsed .yun-header {\n    margin-bottom: 0;\n    padding-bottom: 0;\n    border-bottom: none;\n}\n\n.yunPanel .yun-title {\n    margin: 0;\n    font-size: 13px;\n    font-weight: 600;\n    color: #5b21b6;\n}\n\n.yunPanel .yun-badge {\n    display: inline-block;\n    padding: 1px 6px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3e8ff;\n    color: #6b21a8;\n    font-weight: 500;\n}\n\n.yunPanel .yun-version {\n    display: inline-block;\n    padding: 1px 5px;\n    border-radius: 999px;\n    font-size: 10px;\n    background: #f3f4f6;\n    color: #6b7280;\n    font-weight: 500;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n}\n\n.yunPanel .yun-header-actions {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n}\n\n.yunPanel .yun-icon-btn {\n    cursor: pointer;\n    border: none;\n    background: transparent;\n    color: #666;\n    font-size: 14px;\n    line-height: 1;\n    padding: 2px 4px;\n    border-radius: 4px;\n}\n\n.yunPanel .yun-icon-btn:hover {\n    background: #f0f0f7;\n    color: #111;\n}\n\n.yunPanel .yun-section-title {\n    margin: 6px 0 4px;\n    font-size: 12px;\n    font-weight: 600;\n    color: #444;\n}\n\n.yunPanel .yun-grid {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px 6px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-check {\n    display: flex;\n    align-items: center;\n    gap: 4px;\n    cursor: pointer;\n    user-select: none;\n    font-size: 12px;\n    color: #333;\n    margin: 0;\n}\n\n.yunPanel .yun-check input[type=\"checkbox\"] {\n    margin: 0;\n    cursor: pointer;\n    accent-color: #771cb5;\n}\n\n.yunPanel .yun-settings-list {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-group {\n    display: flex;\n    flex-direction: column;\n    gap: 4px;\n    margin-bottom: 6px;\n}\n\n.yunPanel .yun-speed-item {\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    padding: 4px 7px;\n    border-radius: 6px;\n    border: 1px solid #e5e7eb;\n    background: #fafafa;\n    cursor: pointer;\n    user-select: none;\n    transition: background 0.15s, border-color 0.15s;\n}\n\n.yunPanel .yun-speed-item:hover {\n    border-color: #c4b5fd;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-speed-item.active {\n    border-color: #771cb5;\n    background: #f5f3ff;\n}\n\n.yunPanel .yun-speed-item input[type=\"radio\"] {\n    margin: 0;\n    accent-color: #771cb5;\n    flex-shrink: 0;\n    cursor: pointer;\n}\n\n.yunPanel .yun-speed-name {\n    font-size: 11.5px;\n    font-weight: 600;\n    color: #374151;\n    flex-shrink: 0;\n}\n\n.yunPanel .yun-speed-item.active .yun-speed-name {\n    color: #5b21b6;\n}\n\n.yunPanel .yun-speed-desc {\n    font-size: 10.5px;\n    color: #6b7280;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.yunPanel .yun-bank-box {\n    margin: -2px 0 6px;\n    padding: 5px 7px;\n    border-radius: 6px;\n    background: #f8f7fc;\n    border: 1px dashed #d8d4eb;\n}\n\n.yunPanel .yun-bank-status {\n    font-size: 11px;\n    color: #4b5563;\n    margin-bottom: 2px;\n    line-height: 1.35;\n}\n\n.yunPanel .yun-bank-status.hit {\n    color: #5b21b6;\n    font-weight: 600;\n}\n\n.yunPanel .yun-bank-id {\n    font-size: 10px;\n    color: #6b7280;\n    margin-bottom: 5px;\n    line-height: 1.3;\n    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n    user-select: text;\n}\n\n.yunPanel .yun-bank-actions {\n    display: grid;\n    grid-template-columns: 1fr 1fr;\n    gap: 4px;\n}\n\n.yunPanel .yun-mini-btn {\n    width: 100%;\n    height: 23px;\n    padding: 0 4px;\n    border-radius: 5px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #374151;\n    font-size: 11px;\n    cursor: pointer;\n    transition: all 0.15s ease;\n}\n\n.yunPanel .yun-mini-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n    background: #faf5ff;\n}\n\n.yunPanel .yun-mini-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-mini-btn-full {\n    grid-column: 1 / -1;\n}\n\n.yunPanel .yun-mini-btn-danger {\n    border-color: #f3c4c4;\n    color: #b91c1c;\n    background: #fff8f8;\n}\n\n.yunPanel .yun-mini-btn-danger:hover:not(:disabled) {\n    border-color: #dc2626;\n    color: #991b1b;\n    background: #fee2e2;\n}\n\n.yunPanel .yun-input-row {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 6px;\n    margin: 4px 0;\n    font-size: 12px;\n}\n\n.yunPanel .yun-input {\n    width: 74px;\n    height: 24px;\n    padding: 2px 6px;\n    border: 1px solid #d0d3e2;\n    border-radius: 4px;\n    font-size: 12px;\n    color: #222;\n    background: #fff;\n}\n\n.yunPanel .yun-input:focus {\n    outline: none;\n    border-color: #771cb5;\n}\n\n.yunPanel .yun-btn-row {\n    display: flex;\n    gap: 6px;\n    margin-top: 6px;\n}\n\n.yunPanel .yun-btn {\n    flex: 1;\n    height: 28px;\n    border-radius: 6px;\n    border: 1px solid #d0d3e2;\n    background: #fff;\n    color: #333;\n    font-size: 12px;\n    font-weight: 500;\n    cursor: pointer;\n    transition: all 0.15s ease;\n    padding: 0 8px;\n}\n\n.yunPanel .yun-btn:hover:not(:disabled) {\n    border-color: #771cb5;\n    color: #771cb5;\n}\n\n.yunPanel .yun-btn.yun-btn-primary {\n    background: #771cb5;\n    border-color: #771cb5;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-primary:hover:not(:disabled) {\n    background: #611597;\n    border-color: #611597;\n    color: #fff;\n}\n\n.yunPanel .yun-btn.yun-btn-danger {\n    background: #e94845;\n    border-color: #e94845;\n    color: #fff;\n}\n\n.yunPanel .yun-btn:disabled {\n    opacity: 0.5;\n    cursor: not-allowed;\n}\n\n.yunPanel .yun-divider {\n    height: 1px;\n    background: #ececf5;\n    margin: 8px 0;\n}\n\n.yunPanel .yun-status-box {\n    background: #f7f7fc;\n    border: 1px solid #ececf5;\n    border-radius: 6px;\n    padding: 6px 8px;\n    margin-bottom: 8px;\n    min-height: 44px;\n}\n\n.yunPanel #yun_status {\n    margin: 0;\n    font-size: 12px;\n    font-weight: 600;\n    color: #302f8d;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel #dom_status {\n    margin: 2px 0 0;\n    font-size: 11px;\n    font-weight: 400;\n    color: #666;\n    text-align: center;\n    word-break: break-all;\n}\n\n.yunPanel .yun-meta {\n    font-size: 11px;\n    color: #666;\n    text-align: center;\n    margin-bottom: 6px;\n}\n";
-;// CONCATENATED MODULE: ./src/wk_v2.js
+;// ./src/wk_v2.js
+
 
 
 
@@ -4885,7 +4747,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.6.6" : 0);
+    ( true ? "0.6.7" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -4935,12 +4797,14 @@ async function deleteValueCompat(key) {
 }
 
 function setMainStatus(text) {
+    if (panelClosed) return;
     const el = document.getElementById('yun_status');
     if (el) el.textContent = String(text || '');
     console.log('[Yun]', text);
 }
 
 function setStepStatus(text) {
+    if (panelClosed) return;
     const el = document.getElementById('dom_status');
     if (el) el.textContent = String(text || '');
     if (text) console.log('[~]', text);
@@ -4969,6 +4833,17 @@ async function doLegacyTopic() {
         setMainStatus('当前题型：' + t);
     };
 
+    checkNotStopped();
+    const legacyFreeText = $('.lib-textarea-container, .img-blank-answer').length > 0;
+    const legacyMedia = $('#J_prismPlayer').length > 0;
+    const hasLegacyQuestion = $('.lib-oral-container-top, .lib-fill-blank-do-input-left, .lib-single-item-img, .lib-role-select-item, .ant-select-dropdown-menu-item, .lib-drag-box, .lib-judge-radio, img[title="录音"]').length > 0;
+    if (legacyFreeText || (!user_config.autotryerr && (!legacyMedia || hasLegacyQuestion))) {
+        setMainStatus('旧版题目需要手动核对，已暂停');
+        setStepStatus(legacyFreeText ? '没有可核验的文本答案' : '自动试错已关闭，未点击重试或提交');
+        return 'manual';
+    }
+    if (legacyMedia && !user_config.autodo.includes('auto_video')) return false;
+
     if (user_config.redo) {
         await setStatus('重做：准备中');
         await sleep(submitDelay());
@@ -4978,16 +4853,13 @@ async function doLegacyTopic() {
     }
 
     if ($('.wy-course-btn-right').text().indexOf('Submit') === -1 && $('#J_prismPlayer').length === 0) {
-        setMainStatus('当前题目已完成');
+        setMainStatus('旧版页面没有可用的提交按钮');
         return false;
     }
 
     if ($('img[title="录音"]').length !== 0 && user_config.autodo.includes('auto_luyin')) {
         await setTixing('录音');
         await doReadRepeat();
-    } else if ($('.lib-textarea-container, .img-blank-answer').length !== 0 && user_config.autodo.includes('auto_lytk')) {
-        await setTixing('听力/图片填空');
-        await doListenImgAnswer();
     } else if ($('.lib-fill-blank-do-input-left').length !== 0 && user_config.autodo.includes('auto_tiankong')) {
         await setTixing('填空');
         await doTianKone();
@@ -5011,7 +4883,7 @@ async function doLegacyTopic() {
         await doVideo();
         await sleep(user_config.delay);
         return true;
-    } else if ($('.lib-judge-radio').length !== 0) {
+    } else if ($('.lib-judge-radio').length !== 0 && user_config.autodo.includes('auto_panduan')) {
         await setTixing('判断类题型');
         await doTF();
     } else {
@@ -5030,6 +4902,45 @@ async function doLegacyTopic() {
 let running = false;
 let busy = false;
 let panelMounted = false;
+
+let watchTimer = null;
+
+function beginTask() {
+    if (busy || panelClosed) return false;
+    openTaskScope();
+    running = busy = true;
+    setButtonsState({ isRunning: true, isBusy: true });
+    return true;
+}
+
+function finishTask() {
+    const stopped = releaseTaskScope();
+    running = busy = false;
+    setButtonsState({ isRunning: false, isBusy: false });
+    if (stopped && !panelClosed) {
+        setMainStatus('任务已停止');
+        setStepStatus('已发出的请求可能已生效，请核对记录');
+    }
+}
+
+function stopTask() {
+    running = false;
+    cancelTaskScope();
+    if (busy && !panelClosed) {
+        setMainStatus('正在停止…');
+        setStepStatus('取消等待和后续操作');
+        const btn = document.getElementById('yun_start');
+        if (btn) btn.disabled = true;
+    }
+}
+
+function closePanel(panel) {
+    closePanelScope();
+    stopTask();
+    if (watchTimer !== null) clearInterval(watchTimer);
+    watchTimer = null;
+    panel.style.display = 'none';
+}
 
 function shouldStop() {
     return !running;
@@ -5082,33 +4993,21 @@ async function waitDelayWithCountdown(ms) {
 }
 
 async function runSinglePage() {
-    if (busy) return;
-    busy = true;
-    running = true;
-    setButtonsState({ isRunning: false, isBusy: true });
+    if (!beginTask()) return;
 
     try {
         if (isNewReaderPage()) {
             const res = await doNewPage({
                 onMainStatus: setMainStatus,
                 onStepStatus: setStepStatus,
-                shouldStop: () => false,
+                shouldStop,
                 refreshUi: true
             });
+            checkNotStopped();
             updateMetaDisplay(res?.courseDetail);
-            if (res.ok) {
-                if (res.doneCount > 0) {
-                    setMainStatus(`当前页已完成（完成 ${res.doneCount} 题）`);
-                } else if (res.alreadyDoneCount > 0) {
-                    setMainStatus('当前页题目均已完成');
-                }
-                setStepStatus('');
-            } else if (res.reason === 'skipped') {
-                setMainStatus('当前页题型未勾选，已跳过');
-            }
         } else if (isLegacyCoursePage()) {
             const ok = await doLegacyTopic();
-            if (ok) setMainStatus('Done!');
+            if (ok === true) setMainStatus('旧版操作已结束，请在课程页面核对结果');
         } else {
             setMainStatus('请先进入“课程学习”页面后再点答题');
             setStepStatus('在我的课程中点击“课程学习”→“继续学习”');
@@ -5122,17 +5021,12 @@ async function runSinglePage() {
             setStepStatus(err?.message || String(err));
         }
     } finally {
-        running = false;
-        busy = false;
-        setButtonsState({ isRunning: false, isBusy: false });
+        finishTask();
     }
 }
 
 async function runAutoLoop() {
-    if (busy) return;
-    busy = true;
-    running = true;
-    setButtonsState({ isRunning: true, isBusy: true });
+    if (!beginTask()) return;
 
     try {
         if (isNewReaderPage()) {
@@ -5187,7 +5081,7 @@ async function runAutoLoop() {
                     }
                     if (first) {
                         if (first.allDone) {
-                            setMainStatus('全部学习点均已完成！');
+                            setMainStatus('目录未显示待学节点，请核对成绩');
                             setStepStatus('如需重新作答，请勾选「重做已完成题目」');
                             return;
                         }
@@ -5216,6 +5110,7 @@ async function runAutoLoop() {
                 }
             }
 
+            checkNotStopped();
             while (running) {
                 const prevCatalogId = getActiveCatalogId();
                 updateMetaDisplay(courseDetail);
@@ -5226,6 +5121,7 @@ async function runAutoLoop() {
                     shouldStop,
                     refreshUi: false
                 });
+                checkNotStopped();
                 if (res?.courseDetail) courseDetail = res.courseDetail;
                 updateMetaDisplay(courseDetail);
                 if (prevCatalogId) visitedCatalogIds.add(prevCatalogId);
@@ -5236,13 +5132,7 @@ async function runAutoLoop() {
                     setStepStatus('');
                     break;
                 }
-                if (!res.ok && res.reason === 'course-ended') {
-                    break;
-                }
-                if (!res.ok && res.reason === 'skipped' && user_config.autostop) {
-                    setMainStatus('遇到未勾选题型，已按设置停止');
-                    break;
-                }
+                if (!res.ok && (res.reason !== 'skipped' || user_config.autostop)) break;
 
                 // 挂机延时（增加学习时长 + 防止 429 限频）
                 const delayMs = res.doneCount > 0 || res.skippedCount > 0
@@ -5293,7 +5183,7 @@ async function runAutoLoop() {
                             } else {
                                 setMainStatus(nextUnfinished.hasExcludedUnfinished
                                     ? '已遍历全部未学节点（部分未勾选题型已跳过）'
-                                    : '全部未学节点已完成！');
+                                    : '目录遍历结束，请核对成绩');
                                 setStepStatus('');
                                 break;
                             }
@@ -5303,12 +5193,13 @@ async function runAutoLoop() {
                     }
                 }
 
+                checkNotStopped();
                 if (!handledJump) {
                     setStepStatus('正在切换下一页...');
                     const nav = await goToNextPage(prevCatalogId, shouldStop);
                     if (!nav.ok) {
                         if (nav.reason === 'last-page') {
-                            setMainStatus('已到达最后一页，全部完成！');
+                            setMainStatus('已到最后一页，请核对成绩');
                             setStepStatus('');
                         } else if (nav.reason === 'locked') {
                             setMainStatus('下一页尚未解锁，已暂停');
@@ -5327,6 +5218,7 @@ async function runAutoLoop() {
         } else if (isLegacyCoursePage()) {
             while (running) {
                 const ok = await doLegacyTopic();
+                if (ok === 'manual') break;
                 if (!ok && user_config.autostop) {
                     setMainStatus('不支持当前题型，已停止');
                     break;
@@ -5352,9 +5244,7 @@ async function runAutoLoop() {
             setStepStatus(err?.message || String(err));
         }
     } finally {
-        running = false;
-        busy = false;
-        setButtonsState({ isRunning: false, isBusy: false });
+        finishTask();
     }
 }
 
@@ -5408,11 +5298,12 @@ function renderBankStatusFromCache(bookId, bank) {
     } else if (bank.source === 'remote') {
         setBankStatusText(`云端题库${verPart} · ${bank.count} 题`, true, bookId);
     } else {
-        setBankStatusText('暂无题库 · 答题自动转试错', false, bookId);
+        setBankStatusText('暂无题库 · 请核对试错设置', false, bookId);
     }
 }
 
 async function triggerAutoRemoteUpdateCheck(bookId) {
+    if (panelClosed) return;
     if (!bookId || autoCheckedUpdateIds.has(bookId)) return;
     autoCheckedUpdateIds.add(bookId);
     try {
@@ -5431,6 +5322,7 @@ async function triggerAutoRemoteUpdateCheck(bookId) {
 }
 
 async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) {
+    if (panelClosed) return;
     if (!route || route.readerType === 'textbook' || !courseDetail) return null;
     const { bookId } = getBookMeta(courseDetail, route);
     if (!bookId) return null;
@@ -5456,7 +5348,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
         }
         return bank;
     } catch {
-        setBankStatusText('题库拉取失败 · 自动转试错', false, bookId);
+        setBankStatusText('题库拉取失败，请核对设置', false, bookId);
         return null;
     } finally {
         if (bankFetchingId === bookId) bankFetchingId = '';
@@ -5464,6 +5356,7 @@ async function ensureBankStatusLoaded(courseDetail, route, forceRemote = false) 
 }
 
 function updateMetaDisplay(courseDetail) {
+    if (panelClosed) return;
     const badge = document.getElementById('yun_mode_badge');
     const route = parseReaderRoute();
     if (route) {
@@ -5504,6 +5397,7 @@ function updateMetaDisplay(courseDetail) {
 }
 
 function updatePanelVisibility() {
+    if (panelClosed) return;
     const panel = document.getElementById('yun_panel_root');
     if (!panel) return;
     const onReader = isNewReaderPage() || isLegacyCoursePage();
@@ -5602,6 +5496,7 @@ function syncUiToConfig() {
 }
 
 function mountPanel() {
+    if (panelClosed) return;
     if (panelMounted || document.getElementById('yun_panel_root')) return;
     if (!document.body) return;
     panelMounted = true;
@@ -5621,7 +5516,7 @@ function mountPanel() {
             </div>
             <div class="yun-header-actions">
                 <button type="button" id="yun_toggle" class="yun-icon-btn" title="折叠/展开">—</button>
-                <button type="button" id="yun_close" class="yun-icon-btn" title="隐藏窗口">×</button>
+                <button type="button" id="yun_close" class="yun-icon-btn" title="停止并关闭，刷新页面可重新打开">×</button>
             </div>
         </div>
         <div class="yun-body">
@@ -5638,11 +5533,11 @@ function mountPanel() {
                 <label class="yun-check"><input type="checkbox" id="auto_lytk">图填/写作</label>
                 <label class="yun-check"><input type="checkbox" id="auto_luyin">跟读/口语</label>
                 <label class="yun-check"><input type="checkbox" id="auto_roleplay">角色扮演</label>
-                <label class="yun-check"><input type="checkbox" id="auto_video">音视频/文本</label>
+                <label class="yun-check" title="包括双语页和附件"><input type="checkbox" id="auto_video">音视频/文本</label>
             </div>
             <div class="yun-section-title">设置</div>
             <div class="yun-settings-list">
-                <label class="yun-check"><input type="checkbox" id="set_tryerr">自动试错获取答案</label>
+                <label class="yun-check"><input type="checkbox" id="set_tryerr">允许客观题试错</label>
                 <label class="yun-check"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
                 <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
                 <label class="yun-check"><input type="checkbox" id="set_redo">重做已完成题目</label>
@@ -5665,7 +5560,7 @@ function mountPanel() {
                 <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
                 <div class="yun-bank-actions">
                     <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并质检下载 JSON">导出题库</button>
-                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只读交叉核验当前题库，疑点题可自主确认是否提交实测">校验题库</button>
+                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只比对已有记录，可下载报告，不会提交答案">校验题库</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
                     <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
                     <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
@@ -5732,15 +5627,21 @@ function mountPanel() {
     });
     document.addEventListener('mouseup', () => { dragging = false; });
 
-    // 折叠与隐藏
+    // 折叠仅收起面板，关闭会停止当前任务。
     document.getElementById('yun_toggle').addEventListener('click', () => {
         panel.dataset.userToggled = '1';
         const collapsed = panel.classList.toggle('yun-collapsed');
         document.getElementById('yun_toggle').textContent = collapsed ? '+' : '—';
     });
     document.getElementById('yun_close').addEventListener('click', () => {
-        panel.style.display = 'none';
+        closePanel(panel);
     });
+
+    for (const id of ['auto_video', 'set_tryerr']) {
+        document.getElementById(id).addEventListener('change', e => {
+            if (running && !e.target.checked) stopTask();
+        });
+    }
 
     // 答题模式切换（支持运行中实时生效）
     document.querySelectorAll('input[name="yun_answer_mode"]').forEach((radio) => {
@@ -5755,10 +5656,7 @@ function mountPanel() {
 
     // 题库工具：导出整书答案 / 本地导入 JSON / 刷新云端题库
     document.getElementById('yun_bank_export').addEventListener('click', async () => {
-        if (busy) return;
-        busy = true;
-        running = true;
-        setButtonsState({ isRunning: true, isBusy: true });
+        if (!beginTask()) return;
         try {
             await exportCourseQuestionBank({
                 onMainStatus: setMainStatus,
@@ -5775,62 +5673,23 @@ function mountPanel() {
                 setStepStatus(err?.message || String(err));
             }
         } finally {
-            running = false;
-            busy = false;
-            setButtonsState({ isRunning: false, isBusy: false });
+            finishTask();
         }
     });
 
-    // 题库校验（阶段 1 纯只读核验 → 阶段 2 若有疑点题由用户确认是否接口实测 → 可选导出洁净版 JSON）
+    // 只读核对，可选下载本地报告。
     document.getElementById('yun_bank_verify').addEventListener('click', async () => {
-        if (busy) return;
-        busy = true;
-        running = true;
-        setButtonsState({ isRunning: true, isBusy: true });
+        if (!beginTask()) return;
         try {
             await verifyCourseQuestionBank({
                 onMainStatus: setMainStatus,
                 onStepStatus: setStepStatus,
                 shouldStop,
-                confirmLiveProbe: ({ bookId, learnMode, verifiedCount, suspectCount, invalidCount, blockCount, sampleItems }) => {
-                    const preview = sampleItems
-                        .map((x) => `  • #${x.qid} (${x.type})：${x.reason}`)
-                        .join('\n');
-                    const more = suspectCount > sampleItems.length ? `\n  ... 等共 ${suspectCount} 道疑点题` : '';
-                    const modeWarn = learnMode === 2
-                        ? '\n⚠️ 注意：当前为闯关模式，提交实测会触发该章重闯接口，请谨慎确认！\n'
-                        : '';
-                    return window.confirm(
-                        `只读校验已完成：\n` +
-                        `• 已实证通过：${verifiedCount} 题\n` +
-                        `• 明确脏数据：${invalidCount} 题（将在修复补丁中删除）\n` +
-                        `• 疑点题目：${suspectCount} 题（涉及 ${blockCount} 个习题块）\n\n` +
-                        `疑点示例：\n${preview}${more}\n${modeWarn}\n` +
-                        `是否对这 ${suspectCount} 道疑点题提交接口进行实测验证？\n` +
-                        `• 若实测判错，脚本会自动拿回真答案并立即帮账号改回满分\n` +
-                        `• 核查完毕后可导出 patch_${bookId}.json 合并修复仓库题库\n` +
-                        `（点「取消」则不发任何提交请求，仅保留只读结果）`
-                    );
-                },
-                confirmDownloadPatch: ({ bookId, bankVersion, correctedCount, removedInvalid, unresolvedSuspects, restoredQuestionCount, failedRestoreCount }) => {
-                    const verTip = bankVersion ? `（基于 ${bankVersion}）` : '';
-                    const restoreLine = restoredQuestionCount > 0
-                        ? `• 已自动恢复账号满分：${restoredQuestionCount} 题${failedRestoreCount > 0 ? `（另有 ${failedRestoreCount} 题待手动核查）` : ''}\n`
-                        : '';
-                    return window.confirm(
-                        `题库核查完成${verTip}，可导出疑点/错题修复补丁 (patch_${bookId}.json)：\n` +
-                        `• 实测纠偏题数：${correctedCount} 题\n` +
-                        `• 待删除脏数据：${removedInvalid} 题\n` +
-                        `• 未实测/待查疑点：${unresolvedSuspects} 题\n` +
-                        restoreLine +
-                        `\n下载后可直接用于分析或交给题库仓库 merge_bank.mjs 一键合并修复。\n` +
-                        `是否立即下载 patch_${bookId}.json${(correctedCount > 0 || removedInvalid > 0) ? ' 并自动启用本地修复补丁' : ''}？`
-                    );
-                }
+                confirmDownloadReport: report => window.confirm(
+                    `只读校验结果\n匹配 ${report.verifiedCount} 题，疑点 ${report.suspectCount} 题，异常 ${report.invalidCount} 题。\n` +
+                    `未收录 ${report.missingInBankCount} 题，读取失败 ${report.unreadableCount} 处。\n没有提交答案或修改题库。是否下载核对报告？`
+                )
             });
-            const route = parseReaderRoute();
-            const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
-            if (detail && route) await ensureBankStatusLoaded(detail, route, false);
         } catch (err) {
             if (err?.message === 'STOPPED') {
                 setMainStatus('已手动停止校验');
@@ -5841,9 +5700,7 @@ function mountPanel() {
                 setStepStatus(err?.message || String(err));
             }
         } finally {
-            running = false;
-            busy = false;
-            setButtonsState({ isRunning: false, isBusy: false });
+            finishTask();
         }
     });
 
@@ -5861,6 +5718,7 @@ function mountPanel() {
             const route = parseReaderRoute();
             const detail = route ? runtimeCache.courseDetailMap.get(String(route.bizId)) : null;
             const currentBookId = detail ? getBookMeta(detail, route).bookId : '';
+            if (panelClosed) return;
             const res = await importLocalBankJson(text, currentBookId);
             if (res.matchesCurrentBook && detail && route) {
                 await ensureBankStatusLoaded(detail, route, false);
@@ -5899,7 +5757,7 @@ function mountPanel() {
             } else {
                 const { bookId } = getBookMeta(detail, route);
                 setMainStatus('云端暂未收录本教程题库');
-                setStepStatus(`教程ID ${bookId} · 答题时将自动回退试错模式`);
+                setStepStatus(`教程 ID ${bookId}，缺题处理以试错设置为准`);
             }
         } catch (err) {
             setMainStatus('刷新云端题库失败');
@@ -5925,9 +5783,10 @@ function mountPanel() {
         }
         const cached = getCachedBookBank(bookId);
         const localCount = cached?.localCount || 0;
+        if (panelClosed) return;
         const ok = window.confirm(
             `确定清空当前教程（${bookId}）的本地题库缓存${localCount ? `（共 ${localCount} 题）` : ''}吗？\n\n` +
-            `清空后将恢复仅使用 GitHub 云端题库（未收录时自动回退试错模式）。`
+            `清空后只保留云端来源。缺题处理以试错设置为准。`
         );
         if (!ok) return;
 
@@ -5941,7 +5800,7 @@ function mountPanel() {
                 const verStr = bank.bankVersion ? ` ${bank.bankVersion}` : '';
                 setStepStatus(`当前仅走云端题库${verStr}（${bank.count} 题）`);
             } else {
-                setStepStatus('云端暂未收录本教程，答题自动回退试错');
+                setStepStatus('云端暂未收录本教程，请核对设置');
             }
         } catch (err) {
             console.error('[QuestionBank] 清空本地题库失败:', err);
@@ -5985,11 +5844,7 @@ function mountPanel() {
     });
     document.getElementById('yun_start').addEventListener('click', () => {
         if (running) {
-            running = false;
-            setMainStatus('正在停止...');
-            setStepStatus('等待当前步骤安全结束');
-            const startBtn = document.getElementById('yun_start');
-            if (startBtn) startBtn.disabled = true;
+            stopTask();
         } else {
             syncUiToConfig();
             runAutoLoop();
@@ -6001,13 +5856,15 @@ function mountPanel() {
 }
 
 function setupSpaWatcher() {
+    if (panelClosed) return;
     let lastHref = location.href;
     const onRouteChange = () => {
+        if (panelClosed) return;
         if (location.href !== lastHref) {
             lastHref = location.href;
             // 若页面跳转离开阅读器则停止自动循环
             if (running && !isNewReaderPage() && !isLegacyCoursePage()) {
-                running = false;
+                stopTask();
             }
         }
         mountPanel();
@@ -6020,18 +5877,18 @@ function setupSpaWatcher() {
         const origReplace = pageWin.history.replaceState;
         pageWin.history.pushState = function (...args) {
             const ret = origPush.apply(this, args);
-            setTimeout(onRouteChange, 150);
+            !panelClosed && setTimeout(onRouteChange, 150);
             return ret;
         };
         pageWin.history.replaceState = function (...args) {
             const ret = origReplace.apply(this, args);
-            setTimeout(onRouteChange, 150);
+            !panelClosed && setTimeout(onRouteChange, 150);
             return ret;
         };
     } catch {}
 
-    window.addEventListener('popstate', () => setTimeout(onRouteChange, 150));
-    setInterval(() => {
+    window.addEventListener('popstate', () => !panelClosed && setTimeout(onRouteChange, 150));
+    watchTimer = setInterval(() => {
         if (!panelMounted && document.body) mountPanel();
         if (location.href !== lastHref) onRouteChange();
         else if (panelMounted && isNewReaderPage()) updateMetaDisplay();
@@ -6041,7 +5898,7 @@ function setupSpaWatcher() {
 // 启动入口
 extendConsole(window.console, true);
 console.capsule('视听说', `v${SCRIPT_VERSION}`);
-initHook();
+initHook(() => running && isLegacyCoursePage());
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {

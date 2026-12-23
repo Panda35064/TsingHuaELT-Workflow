@@ -9,7 +9,7 @@
 全 24 种题型 ｜ 云端题库直答 ｜ 免麦口语评测 ｜ 零外部 CDN ｜ 开箱即用
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
-<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.6.6-76bad9"></a>
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.6.7-76bad9"></a>
 <img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
 <img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B-76bad9">
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
@@ -29,7 +29,7 @@
 ## ✨ 主要功能
 
 1. 🧩 **全题型支持**：覆盖新版全部 24 种题型、复合/阅读理解混合子题，以及音视频/文本学习记录上报。
-2. 🎯 **题库 / 试错双模式满分**：默认优先按统一教程 ID 拉取 [GitHub 云端题库](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 或本地导入题库 **1 次提交满分**（未命中自动无缝回退试错模式），并支持一键只读导出整书答案 JSON。
+2. 🎯 **题库与只读校验**　可核对已有作答记录并下载报告。校验不会重闯、提交答案或自动应用补丁。
 3. 🎙️ **免麦口语评测**：内置驰声语音评测，无需麦克风即可完成跟读、单词、角色扮演与口语简答。
 4. 🔄 **单页 / 全自动双模式**：支持「做当前页」即时刷新状态，或「开始全自动」自动定位首个未学节点并顺序推进。
 5. 🛡️ **防风控自动恢复**：内置防重复提交冷却与 `429` 限频自动倒计时续跑，移除失效外部 CDN 依赖。
@@ -57,7 +57,7 @@
 
 脚本配套维护独立的静态云端题库仓库：**[Panda35064/TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank)**（按清华社全站统一教程 ID `parentId` 索引，仅存题目 ID 与答案映射，不含课文原文与隐私信息）：
 
-- **开箱即用**：默认启用「**题库模式**」，进入课程后自动通过国内多源镜像（`gh-proxy` → `jsDelivr` → `GitHub Raw`）拉取对应教程题库并缓存，命中直接 **1 次提交满分**（省去 3 次试错，请求量降 75%）；若当前教材暂未收录或个别新题未命中，自动无缝回退「试错模式」补答。
+- **题库匹配**　进入课程后，脚本按教程编号检查远端题库并使用本地缓存。关闭「允许客观题试错」后，缺少有效答案时会暂停。题库命中仍须核对平台判分。
 - **导出与本地导入**：在已刷完的课程页点击面板「**导出题库**」（纯只读 `GET` 扫描，不触发限频）可下载 `<bookId>.json`；在其他账号点击「**导入JSON**」即可本地立即生效。
 - **欢迎共建新教材**：如果你手头有未收录教材的导出文件，欢迎前往 [TsingHuaELT-QuestionBank](https://github.com/Panda35064/TsingHuaELT-QuestionBank) 提交 Pull Request 或 Issue 补充！
 
@@ -73,7 +73,7 @@
 
 - **口语题需要麦克风吗？** 不需要，新版已内置免麦克风直连语音评测。
 - **提示「触发限频(429)」怎么办？** 无需手动操作，脚本会自动倒计时等待并继续运行。
-- **填空结果前显示 `(1)`、`(11)`？** 这是网站自带的题号渲染样式，实际提交内容不含序号且满分判对。
+- **填空结果前显示 `(1)`、`(11)`？** 这是网站自带的题号渲染样式，是否判对以平台回执为准。
 
 更多说明见 [使用指南与题型支持](https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/docs/guide.md)。
 

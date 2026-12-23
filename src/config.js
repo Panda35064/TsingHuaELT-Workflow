@@ -18,17 +18,17 @@ function inputDelay(MAX = inputDelayBase + 100, MIN = inputDelayBase - 100) {
     return Math.floor(Math.random() * (MAX - MIN) + MIN);
 }
 
-// 两档答题模式（默认 bank 题库优先，未命中自动回退试错）
+// 答题模式与允许试错开关分别生效。
 const ANSWER_MODES = {
     bank: {
         id: 'bank',
         label: '题库模式',
-        desc: '查库直答，缺题自动试错'
+        desc: '优先使用题库，试错受设置控制'
     },
     trial: {
         id: 'trial',
         label: '试错模式',
-        desc: '自动试错拿答案再交满分'
+        desc: '试错须开启自动试错，缺少主观题答案时暂停'
     }
 };
 
