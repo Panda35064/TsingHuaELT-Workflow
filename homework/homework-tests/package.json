@@ -1,0 +1,14 @@
+{
+  "name": "tsinghuaelt-homework-tests",
+  "private": true,
+  "scripts": {
+    "test": "node homework.test.cjs && node sources.test.cjs && node panel.test.cjs && node ai-connection.test.cjs && node deepseek-asr.test.cjs && node providers.test.cjs",
+    "test:panel": "node panel.test.cjs",
+    "test:sources": "node sources.test.cjs",
+    "test:asr": "node deepseek-asr.test.cjs",
+    "test:providers": "node providers.test.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

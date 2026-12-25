@@ -1,3 +1,5 @@
+> **作业助手 v0.7.9**　[安装脚本与查看配置说明](./homework/README.md) · [离线测试](./homework/homework-tests)　下方为原课程版说明。
+
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png" width="128" alt="TsingHuaELT Workflow">
