@@ -8,6 +8,8 @@
 // @match       *://www.tsinghuaelt.com/*
 // @match       *://ks.izhixue.cn/*
 // @namespace   https://github.com/Panda35064/TsingHuaELT-Workflow
+// @updateURL   https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.meta.js
+// @downloadURL https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js
 // @include     *://www.tsinghuaelt.com/*
 // @include     *://ks.izhixue.cn/*
 // @run-at      document-start

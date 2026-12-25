@@ -1,19 +1,22 @@
 // ==UserScript==
-// @name        清华社英语在线 - 自动答题 (新版适配)
-// @version     0.6.7
-// @author      Panda君
-// @description 适配最新 Vue3 版清华社英语在线课程学习与全题型自动答题/免麦口语评测
+// @name        清华社英语在线 - 自动答题 + 作业助手
+// @version     0.7.9
+// @author      Panda君、yu讨厌敲代码
+// @description 课程学习与作业助手，支持分层题库，按接口自动处理文字、图片和音视频转写，保护草稿并标记待核对题目。
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
 // @supportURL  https://github.com/Panda35064/TsingHuaELT-Workflow/issues
 // @match       *://www.tsinghuaelt.com/*
+// @match       *://ks.izhixue.cn/*
 // @namespace   https://github.com/Panda35064/TsingHuaELT-Workflow
 // @updateURL   https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.meta.js
 // @downloadURL https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js
 // @include     *://www.tsinghuaelt.com/*
+// @include     *://ks.izhixue.cn/*
 // @run-at      document-start
 // @grant       GM.addStyle
 // @grant       GM.setValue
 // @grant       GM.getValue
+// @grant       GM.listValues
 // @grant       GM.deleteValue
 // @grant       GM_xmlhttpRequest
 // @grant       unsafeWindow
@@ -24,6 +27,7 @@
 // @tag         学习辅助
 // @icon        https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/docs/logo.png
 // @connect     zhjyapi.tsinghuaelt.com
+// @connect     ksapi.izhixue.cn
 // @connect     vodbj.wqketang.com
 // @connect     eltfile.tsinghuaelt.com
 // @connect     cloud.chivox.com
@@ -31,5 +35,35 @@
 // @connect     v4.gh-proxy.org
 // @connect     cdn.jsdelivr.net
 // @connect     raw.githubusercontent.com
+// @connect     api.deepseek.com
+// @connect     dashscope.aliyuncs.com
+// @connect     dashscope-intl.aliyuncs.com
+// @connect     dashscope-us.aliyuncs.com
+// @connect     ark.cn-beijing.volces.com
+// @connect     ark.ap-southeast.bytepluses.com
+// @connect     api.moonshot.cn
+// @connect     api.moonshot.ai
+// @connect     open.bigmodel.cn
+// @connect     api.z.ai
+// @connect     api.minimax.cn
+// @connect     api.minimax.io
+// @connect     api.minimaxi.com
+// @connect     api.openai.com
+// @connect     generativelanguage.googleapis.com
+// @connect     api.anthropic.com
+// @connect     api.grok.com
+// @connect     api.x.ai
+// @connect     api.groq.com
+// @connect     api.siliconflow.cn
+// @connect     api.siliconflow.com
+// @connect     api.mistral.ai
+// @connect     openrouter.ai
+// @connect     qianfan.baidubce.com
+// @connect     api.hunyuan.cloud.tencent.com
+// @connect     tokenhub.tencentmaas.com
+// @connect     tokenhub-intl.tencentmaas.com
+// @connect     api-inference.modelscope.cn
+// @connect     cn-beijing.maas.aliyuncs.com
+// @connect     ap-southeast-1.maas.aliyuncs.com
 // @connect     *
 // ==/UserScript==

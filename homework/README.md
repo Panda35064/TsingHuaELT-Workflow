@@ -1,6 +1,6 @@
 # 清华社英语在线作业助手 v0.7.9
 
-[下载 v0.7.9 用户脚本](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/feat/homework-v0.7.9/homework/TsinghuaELT-0.7.9.user.js) · [查看脚本](./TsinghuaELT-0.7.9.user.js) · [离线测试](./homework-tests)
+[下载 v0.7.9 用户脚本](https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js) · [查看脚本](./TsinghuaELT-0.7.9.user.js) · [离线测试](./homework-tests)
 
 本目录保存可直接安装的完整脚本。安装前请停用其他版本，刷新作业页后，在面板中核对版本和交卷设置。旧版脚本与本版名称可能不同，安装后请检查是否同时启用了两份。
 
