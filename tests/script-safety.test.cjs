@@ -15,11 +15,15 @@ function fixture() {
     const view = () => {
         const events = {};
         return {
-            style: {}, dataset: {}, checked: false, textContent: '', disabled: false,
+            style: {}, dataset: {}, checked: false, textContent: '', value: '', disabled: false, hidden: false,
+            options: [],
             classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
             addEventListener(name, fn) { events[name] = fn; },
             fire(name = 'click') { return events[name]({ target: this }); },
-            querySelector: () => view()
+            appendChild() {}, replaceChildren() {}, setAttribute() {}, removeAttribute() {},
+            closest: () => null,
+            querySelector: () => view(),
+            querySelectorAll: () => []
         };
     };
     const document = {
@@ -34,15 +38,25 @@ function fixture() {
     };
     const forbid = () => { throw Error('Network access is disabled in tests'); };
     const state = {
-        questions: [], answers: [], receipt: [], examCount: 0, bank: null, submitted: 0,
+        questions: [], answers: [], receipt: [], receiptQueue: null, examCount: 0, bank: null, submitted: 0,
+        submittedPayloads: [], exportedData: null,
         writes: 0, challenges: 0, navigated: 0, metadata: 0, reports: 0, history: [],
         content: [{ id: 22, type: 14 }], chapter: {}, started: false, readFlags: [],
         progress: [], route: { readerType: 'student_course', bizId: '8', contentType: 2 }
     };
     const noop = () => {};
     const win = { addEventListener: noop, history: {}, dispatchEvent: noop };
+    class MockDOMParser {
+        parseFromString(html) {
+            const ids = Array.from(String(html || '').matchAll(/\bid="([^"]+)"/g), (m) => ({
+                getAttribute: (k) => (k === 'id' ? m[1] : null)
+            }));
+            return { querySelectorAll: () => ids };
+        }
+    }
     const ctx = vm.createContext({
         state, window: win, location: { pathname: '/', href: 'offline' }, document,
+        DOMParser: MockDOMParser,
         setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
         console: {log:noop, warn:noop, error:noop, capsule:noop, success:noop, warning:noop},
         fetch: forbid, GM_xmlhttpRequest: forbid
@@ -62,11 +76,18 @@ function fixture() {
     };
     loadBookBank = async () => state.bank;
     startRechallenge = async () => { ++state.challenges; };
-    submitExerciseAnswer = async () => { ++state.submitted; return state.receipt; };
+    submitExerciseAnswer = async (payload) => {
+        ++state.submitted;
+        state.submittedPayloads.push(payload);
+        if (Array.isArray(state.receiptQueue) && state.receiptQueue.length) {
+            return state.receiptQueue.shift();
+        }
+        return state.receipt;
+    };
     submitLearningContent = async data => { state.progress.push(data.contentId); ++state.writes; };
     refreshSidebarProgress = async () => {};
     refreshCurrentPageView = async () => {};
-    downloadJsonFile = () => ++state.reports;
+    downloadJsonFile = (name, data) => { ++state.reports; state.exportedData = data; };
     updateMetaDisplay = () => { if (!panelClosed) ++state.metadata; };
     ensurePaginationMode = async () => true;
     findFirstUnfinishedCatalogNode = async () => null;
@@ -80,6 +101,8 @@ function fixture() {
         config: user_config, types: Q_TYPE, content: CONTENT_TYPE_ENUM, elements: document.getElementById,
         solve: () => solveExerciseBlock(params()), page: () => before.doNewPage(params()),
         audit: verifyCourseQuestionBank, check: () => verifyCourseQuestionBank({ ...params(), confirmDownloadReport: () => true }),
+        exportBank: () => exportCourseQuestionBank(params()),
+        fixWrong: () => fixWrongCourseAnswers(params()),
         bank: entries => { state.bank = compileBank('8', {questions: entries}, null); },
         handleMedia: () => handleMediaAndReadingBlocks({...params(),contentList: state.content}),
         grade: gradeReceipt, single: runSinglePage, auto: runAutoLoop, mount: mountPanel, setup: setupSpaWatcher,
@@ -385,4 +408,91 @@ test('关闭面板会清理尚在连接的模拟语音请求', async () => {
     h.finish();
     assert.equal(closed, 1);
     assert.equal(h.state.submitted, 0);
+});
+
+test('填空题保留平台判分标准答案 Answers will vary. 并可正常导出，同时仍拦截随机词', async () => {
+    const h = fixture();
+    const fillQ = {
+        id: 101,
+        type: 'fill_base',
+        obSub: 'ob',
+        stem: '<p>drinks <span class="zty-exercise-item-fill-blank" id="b1"></span> fruit <span class="zty-exercise-item-fill-blank" id="b2"></span></p>'
+    };
+    h.state.questions = [fillQ];
+    h.state.answers = [{
+        questionId: 101,
+        answerStatus: 0,
+        userAnswer: JSON.stringify([{ idx: 'b1', answer: 'magnificent' }, { idx: 'b2', answer: 'analysis' }]),
+        answer: JSON.stringify([
+            { idx: 'b1', val: 'Answers will vary.', standardAnswer: 'Answers will vary.' },
+            { idx: 'b2', val: 'Answers will vary.', standardAnswer: 'Answers will vary.' }
+        ])
+    }];
+    h.state.examCount = 1;
+    const exp = await h.exportBank();
+    assert.equal(exp.ok, true);
+    assert.equal(exp.questionCount, 1);
+    assert.deepEqual(structuredClone(h.state.exportedData.questions['101'].answer), [
+        { idx: 'b1', answer: 'Answers will vary.' },
+        { idx: 'b2', answer: 'Answers will vary.' }
+    ]);
+});
+
+test('扫描错题重答：先按题库重答成功时不触发试错', async () => {
+    const h = fixture();
+    h.config.answerMode = 'trial';
+    h.config.autotryerr = false;
+    h.state.questions = [single];
+    h.state.examCount = 1;
+    h.state.answers = [{ questionId: 7, answerStatus: 0, userAnswer: 'B' }];
+    h.bank({ 7: hit });
+    h.state.receipt = [{ questionId: 7, answerStatus: 1, userAnswer: 'A' }];
+    const r = await h.fixWrong();
+    assert.equal(r.ok, true);
+    assert.equal(r.wrongBlockCount, 1);
+    assert.equal(r.fixedByBank, 1);
+    assert.equal(r.fixedByTrial, 0);
+    assert.equal(h.state.submitted, 1);
+    assert.equal(h.state.submittedPayloads[0].questionItemList[0].userAnswer, 'A');
+});
+
+test('扫描错题重答：题库答案仍判错时自动切换试错模式并填入正确答案', async () => {
+    const h = fixture();
+    h.config.autotryerr = false;
+    const fillQ = {
+        id: 102,
+        type: 'fill_base',
+        obSub: 'ob',
+        stem: '<p><span class="zty-exercise-item-fill-blank" id="k1"></span></p>'
+    };
+    h.state.questions = [fillQ];
+    h.state.examCount = 1;
+    h.state.chapter = { errorNumShow: 2 };
+    h.state.answers = [{ questionId: 102, answerStatus: 0, userAnswer: JSON.stringify([{ idx: 'k1', answer: 'wrong' }]) }];
+    h.bank({ 102: { type: 'fill_base', answer: [{ idx: 'k1', answer: 'stale' }] } });
+    h.state.receiptQueue = [
+        // 第 1 次：先按题库重答，仍判错，同时平台返回真实标准答案 "Answers will vary."
+        [{
+            questionId: 102,
+            answerStatus: 0,
+            answer: JSON.stringify([{ idx: 'k1', val: 'Answers will vary.', standardAnswer: 'Answers will vary.' }])
+        }],
+        // 第 2 次：自动取回标准答案提交并判对
+        [{
+            questionId: 102,
+            answerStatus: 1,
+            userAnswer: JSON.stringify([{ idx: 'k1', answer: 'Answers will vary.' }])
+        }]
+    ];
+    const r = await h.fixWrong();
+    assert.equal(r.ok, true);
+    assert.equal(r.wrongBlockCount, 1);
+    assert.equal(r.fixedBlockCount, 1);
+    assert.equal(r.fixedByBank, 0);
+    assert.equal(r.fixedByTrial, 1);
+    assert.equal(h.state.submitted, 2);
+    assert.equal(
+        h.state.submittedPayloads[1].questionItemList[0].userAnswer,
+        JSON.stringify([{ idx: 'k1', answer: 'Answers will vary.' }])
+    );
 });
