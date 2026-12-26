@@ -9,7 +9,7 @@
 全题型适配 ｜ 分层题库 ｜ AI 智能补答 ｜ 免麦口语评测 ｜ 草稿保护
 
 <a href="https://scriptcat.org/zh-CN/script-show-page/9769"><img src="https://img.shields.io/badge/ScriptCat-9769-76bad9"></a>
-<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.7.10-76bad9"></a>
+<a href="https://raw.githubusercontent.com/Panda35064/TsingHuaELT-Workflow/main/dist/main.user.js"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v0.7.11-76bad9"></a>
 <img src="https://img.shields.io/badge/Tampermonkey-%2F%20ScriptCat-00485B?logo=tampermonkey&logoColor=white">
 <img src="https://img.shields.io/badge/%E4%BD%9C%E8%80%85-Panda%E5%90%9B%20%2F%20yu%E8%AE%A8%E5%8E%8C%E6%95%B2%E4%BB%A3%E7%A0%81-76bad9">
 <a href="https://github.com/Panda35064/TsingHuaELT-Workflow/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Panda35064/TsingHuaELT-Workflow?color=76bad9"></a>
@@ -25,7 +25,7 @@
 </div>
 
 > [!NOTE]
-> 主线脚本（**v0.7.10**）已统一整合 **课程学习** 与 **作业助手**，全面适配最新版 **清华社英语在线**（`www.tsinghuaelt.com` 与 `ks.izhixue.cn`）。仅供学习研究浏览器脚本技术使用，请理性使用。
+> 主线脚本（**v0.7.11**）已统一整合 **课程学习** 与 **作业助手**，全面适配最新版 **清华社英语在线**（`www.tsinghuaelt.com` 与 `ks.izhixue.cn`）。仅供学习研究浏览器脚本技术使用，请理性使用。
 
 ## ✨ 主要功能
 

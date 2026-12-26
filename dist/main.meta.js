@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 + 作业助手
-// @version     0.7.10
+// @version     0.7.11
 // @author      Panda君、yu讨厌敲代码
 // @description 课程学习与作业助手，支持分层题库，按接口自动处理文字、图片和音视频转写，保护草稿并标记待核对题目。
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow

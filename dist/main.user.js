@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name        清华社英语在线 - 自动答题 + 作业助手
-// @version     0.7.10
+// @version     0.7.11
 // @author      Panda君、yu讨厌敲代码
 // @description 课程学习与作业助手，支持分层题库，按接口自动处理文字、图片和音视频转写，保护草稿并标记待核对题目。
 // @homepage    https://github.com/Panda35064/TsingHuaELT-Workflow
@@ -5053,7 +5053,7 @@ const yun_css_namespaceObject = ".yunPanel {\n    position: fixed;\n    top: 76p
 const SCRIPT_VERSION =
     (typeof GM_info !== 'undefined' && GM_info?.script?.version) ||
     (typeof GM !== 'undefined' && GM?.info?.script?.version) ||
-    ( true ? "0.7.10" : 0);
+    ( true ? "0.7.11" : 0);
 
 // 兼容 GM.* 与旧版 GM_* API
 function addStyleCompat(css) {
@@ -9075,6 +9075,34 @@ const homeworkPanelCss = `
 .yunPanel.yun-hw details:not([open]) > :not(summary) {display:none!important}
 .yunPanel:not(.yun-hw) details[data-hw-group] {display:contents}
 .yunPanel:not(.yun-hw) details[data-hw-group]>summary {display:none}
+.yunPanel.yun-hw details.yun-course-group {display:contents}
+.yunPanel.yun-hw details.yun-course-group>summary {display:none}
+.yunPanel:not(.yun-hw) details.yun-course-group {border-top:1px solid #eceaf6;margin:0;padding:0}
+.yunPanel:not(.yun-hw) details.yun-course-group:last-of-type {border-bottom:1px solid #eceaf6}
+.yunPanel:not(.yun-hw) details.yun-course-group>summary {
+    display:flex;align-items:center;justify-content:space-between;gap:6px;
+    list-style:none;cursor:pointer;user-select:none;padding:6px 2px;
+    font-size:12px;font-weight:600;color:#3b2f52;
+}
+.yunPanel:not(.yun-hw) details.yun-course-group>summary::-webkit-details-marker {display:none}
+.yunPanel:not(.yun-hw) details.yun-course-group>summary .yun-cg-title {
+    display:inline-flex;align-items:center;gap:4px;min-width:0;
+}
+.yunPanel:not(.yun-hw) details.yun-course-group>summary .yun-cg-title::before {
+    content:"▸";font-size:10px;color:#7c6a99;display:inline-block;transition:transform .15s ease;
+}
+.yunPanel:not(.yun-hw) details.yun-course-group[open]>summary .yun-cg-title::before {
+    transform:rotate(90deg);color:#771cb5;
+}
+.yunPanel:not(.yun-hw) details.yun-course-group>summary .yun-cg-badge {
+    font-size:10.5px;font-weight:500;color:#6b5b88;background:#f3effb;
+    padding:1px 6px;border-radius:999px;white-space:nowrap;flex-shrink:0;
+}
+.yunPanel:not(.yun-hw) details.yun-course-group>.yun-cg-body {padding:2px 0 7px}
+.yunPanel:not(.yun-hw) details.yun-course-group:not([open])>:not(summary) {display:none!important}
+.yunPanel:not(.yun-hw) .yun-bank-summary-card {margin:0 0 6px}
+.yunPanel:not(.yun-hw) .yun-bank-summary-card .yun-bank-id {margin-bottom:0}
+.yunPanel:not(.yun-hw) .yun-bank-summary-card #yun_bank_clear_local {margin-top:5px}
 .yunPanel.yun-hw.yun-collapsed #yun_mode_badge,.yunPanel.yun-hw.yun-collapsed #yun_version {display:none}
 @media(max-width:760px){
  .yunPanel.yun-hw {right:18px;bottom:10px}
@@ -9137,6 +9165,7 @@ function setPanelContext(panel) {
     panel.classList.toggle('yun-legacy-hw', isLegacyHomeworkPage());
     panel.querySelector('.yun-title').textContent = hw ? '作业助手' : '清华社助手';
     panel.querySelectorAll('[data-hw-group]').forEach(el => { el.open = !hw; });
+    panel.querySelectorAll('details.yun-course-group').forEach(el => { el.open = hw; });
     panel.querySelector('#yun_hw_check_result').hidden = true;
     panel.querySelector('#yun_save').textContent = hw ? '保存设置' : '保存';
     const actions = panel.querySelector('#yun_start');
@@ -9236,6 +9265,41 @@ function updatePanelVisibility() {
     }
 }
 
+function updateCourseGroupSummaries() {
+    const modeBadge = document.getElementById('yun_cg_mode_badge');
+    if (modeBadge) {
+        const m = ANSWER_MODES[user_config.answerMode] || ANSWER_MODES.bank;
+        modeBadge.textContent = m.label;
+    }
+    const speedBadge = document.getElementById('yun_cg_speed_badge');
+    if (speedBadge) {
+        const p = getSpeedProfile(user_config.speedMode);
+        const delayVal = Number(document.getElementById('set_delay')?.value) || Number(user_config.delay) || p.defaultDelay;
+        const sec = Math.max(1, Math.round(delayVal / 1000));
+        speedBadge.textContent = `${p.label} · ${sec}s`;
+    }
+    const typesBadge = document.getElementById('yun_cg_types_badge');
+    if (typesBadge) {
+        let enabled = 0;
+        allauto.forEach((id) => {
+            const cb = document.getElementById(id);
+            if (cb ? cb.checked : user_config.autodo.includes(id)) enabled += 1;
+        });
+        typesBadge.textContent = `${enabled}/${allauto.length} 项`;
+    }
+    const settingsBadge = document.getElementById('yun_cg_settings_badge');
+    if (settingsBadge) {
+        const tryOn = document.getElementById('set_tryerr')?.checked ?? user_config.autotryerr;
+        const recOn = document.getElementById('set_auto_record')?.checked ?? user_config.autorecord;
+        const redoOn = document.getElementById('set_redo')?.checked ?? user_config.redo;
+        const tags = [];
+        if (redoOn) tags.push('重做');
+        if (tryOn) tags.push('试错');
+        if (recOn) tags.push('语音');
+        settingsBadge.textContent = tags.length ? tags.join(' · ') : '手动';
+    }
+}
+
 function updateAnswerModeUi(mode) {
     const items = document.querySelectorAll('#yun_answer_mode_group .yun-speed-item');
     items.forEach((label) => {
@@ -9244,6 +9308,7 @@ function updateAnswerModeUi(mode) {
         if (input) input.checked = !!active;
         label.classList.toggle('active', !!active);
     });
+    updateCourseGroupSummaries();
 }
 
 function updateSpeedSelectionUi(mode) {
@@ -9254,6 +9319,7 @@ function updateSpeedSelectionUi(mode) {
         if (input) input.checked = !!active;
         label.classList.toggle('active', !!active);
     });
+    updateCourseGroupSummaries();
 }
 
 function setHomeworkRedo(enabled) {
@@ -9319,6 +9385,7 @@ async function initConfToUi() {
     updateSpeedSelectionUi(user_config.speedMode);
     setVal('set_delay', user_config.delay);
     setVal('set_loop', user_config.loop);
+    updateCourseGroupSummaries();
 }
 
 
@@ -9402,34 +9469,98 @@ function mountPanel() {
                 </span>
                 <input type="checkbox" role="switch" id="set_hw_redo" aria-labelledby="yun_redo_label" aria-describedby="yun_redo_hint">
             </label>
+            <div class="yun-course-only">
+                <div class="yun-bank-box yun-bank-summary-card">
+                    <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程题库</div>
+                    <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
+                    <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
+                </div>
+                <details class="yun-course-group" data-course-group="mode">
+                    <summary><span class="yun-cg-title">答题模式与题库</span><span id="yun_cg_mode_badge" class="yun-cg-badge">题库模式</span></summary>
+                    <div class="yun-cg-body">
+                        <div class="yun-speed-group" id="yun_answer_mode_group">
+                            ${['bank', 'trial'].map((id) => {
+                                const m = ANSWER_MODES[id];
+                                return `
+                                    <label class="yun-speed-item yun-answer-mode-item" data-mode="${m.id}">
+                                        <input type="radio" name="yun_answer_mode" value="${m.id}">
+                                        <span class="yun-speed-name">${m.label}</span>
+                                        <span class="yun-speed-desc" title="${m.desc}">${m.desc}</span>
+                                    </label>
+                                `;
+                            }).join('')}
+                        </div>
+                        <div class="yun-bank-actions">
+                            <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并质检下载 JSON">导出题库</button>
+                            <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只比对已有记录，可下载报告，不会提交答案">校验题库</button>
+                            <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
+                            <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
+                            <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
+                        </div>
+                    </div>
+                </details>
+                <details class="yun-course-group" data-course-group="speed">
+                    <summary><span class="yun-cg-title">答题节奏与参数</span><span id="yun_cg_speed_badge" class="yun-cg-badge">均衡 · 8s</span></summary>
+                    <div class="yun-cg-body">
+                        <div class="yun-speed-group" id="yun_speed_group">
+                            ${['balanced', 'fast', 'steady'].map((id) => {
+                                const p = SPEED_PROFILES[id];
+                                return `
+                                    <label class="yun-speed-item" data-speed="${p.id}">
+                                        <input type="radio" name="yun_speed_mode" value="${p.id}">
+                                        <span class="yun-speed-name">${p.label}</span>
+                                        <span class="yun-speed-desc">${p.desc}</span>
+                                    </label>
+                                `;
+                            }).join('')}
+                        </div>
+                        <div class="yun-input-row">
+                            <span>每页挂机(ms)</span>
+                            <input class="yun-input" type="number" min="1000" step="500" id="set_delay">
+                        </div>
+                        <div class="yun-input-row">
+                            <span>试错次数(0=自动)</span>
+                            <input class="yun-input" type="number" min="0" max="6" step="1" id="set_loop">
+                        </div>
+                    </div>
+                </details>
+            </div>
             <details data-hw-group="types" open>
                 <summary>题型范围</summary>
-                <div class="yun-section-title yun-course-only">自动完成题型</div>
-            <div class="yun-grid">
-                <label class="yun-check"><input type="checkbox" id="auto_danxuan">单项选择</label>
-                <label class="yun-check"><input type="checkbox" id="auto_duoxuan">多项选择</label>
-                <label class="yun-check"><input type="checkbox" id="auto_panduan">判断题</label>
-                <label class="yun-check"><input type="checkbox" id="auto_tiankong">填空/选词</label>
-                <label class="yun-check"><input type="checkbox" id="auto_dropchoose">下拉选择</label>
-                <label class="yun-check"><input type="checkbox" id="auto_drag">拖拽匹配</label>
-                <label class="yun-check"><input type="checkbox" id="auto_gaicuo">改错题</label>
-                <label class="yun-check"><input type="checkbox" id="auto_lytk">图填/写作</label>
-                <label class="yun-check yun-ks-only"><input type="checkbox" id="auto_luyin">跟读/口语</label>
-                <label class="yun-check yun-ks-only"><input type="checkbox" id="auto_roleplay">角色扮演</label>
-                <label class="yun-check yun-course-only" title="包括双语页和附件"><input type="checkbox" id="auto_video">音视频/文本</label>
-            </div>
+                <details class="yun-course-group" data-course-group="types">
+                    <summary><span class="yun-cg-title">题型范围</span><span id="yun_cg_types_badge" class="yun-cg-badge">11/11 项</span></summary>
+                    <div class="yun-cg-body">
+                        <div class="yun-grid">
+                            <label class="yun-check"><input type="checkbox" id="auto_danxuan">单项选择</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_duoxuan">多项选择</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_panduan">判断题</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_tiankong">填空/选词</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_dropchoose">下拉选择</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_drag">拖拽匹配</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_gaicuo">改错题</label>
+                            <label class="yun-check"><input type="checkbox" id="auto_lytk">图填/写作</label>
+                            <label class="yun-check yun-ks-only"><input type="checkbox" id="auto_luyin">跟读/口语</label>
+                            <label class="yun-check yun-ks-only"><input type="checkbox" id="auto_roleplay">角色扮演</label>
+                            <label class="yun-check yun-course-only" title="包括双语页和附件"><input type="checkbox" id="auto_video">音视频/文本</label>
+                        </div>
+                    </div>
+                </details>
             </details>
             <details data-hw-group="behavior" open>
                 <summary>作答与交卷</summary>
-                <div class="yun-section-title yun-course-only">设置</div>
-            <div class="yun-settings-list">
-                <label class="yun-check yun-course-only"><input type="checkbox" id="set_tryerr">允许客观题试错</label>
-                <label class="yun-check yun-ks-only"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
-                <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
-                <label class="yun-check yun-course-only"><input type="checkbox" id="set_redo">重做已完成题目</label>
-                <label class="yun-check"><input type="checkbox" id="set_hw_auto_submit">自动交卷（关闭时只保存）</label>
-                <label class="yun-check"><input type="checkbox" id="set_hw_partial" disabled>未答完也提交（不推荐）</label>
-            </div>
+                <details class="yun-course-group" data-course-group="behavior">
+                    <summary><span class="yun-cg-title">作答设置</span><span id="yun_cg_settings_badge" class="yun-cg-badge">试错 · 语音</span></summary>
+                    <div class="yun-cg-body">
+                        <div class="yun-settings-list">
+                            <label class="yun-check yun-course-only"><input type="checkbox" id="set_tryerr">允许客观题试错</label>
+                            <label class="yun-check yun-ks-only"><input type="checkbox" id="set_auto_record">自动语音评测（免麦克风）</label>
+                            <label class="yun-check"><input type="checkbox" id="set_manu">未勾选题型停止</label>
+                            <label class="yun-check yun-course-only"><input type="checkbox" id="set_redo">重做已完成题目</label>
+                            <label class="yun-check yun-hw-only"><input type="checkbox" id="set_hw_auto_submit">自动交卷（关闭时只保存）</label>
+                            <label class="yun-check yun-hw-only"><input type="checkbox" id="set_hw_partial" disabled>未答完也提交（不推荐）</label>
+                        </div>
+                    </div>
+                </details>
                 <div class="yun-hw-config yun-hw-only" id="yun_hw_draft_actions" hidden>
                     <button class="yun-btn" type="button" id="yun_hw_clear_draft" title="先备份再清空本次作答中的非口语答案，保留附件">清空非口语草稿</button>
                     <button class="yun-btn" type="button" id="yun_hw_restore_draft" title="从本次作答的本地备份补回空题，已有答案保持不变">恢复空题</button>
@@ -9448,9 +9579,8 @@ function mountPanel() {
                 <select hidden id="yun_hw_books" class="yun-input" aria-label="选择云端教程"></select>
                 <small id="yun_hw_book_note">优先使用本地题库，支持课程题库 JSON。</small>
             </details>
-            <details data-hw-group="ai" open>
+            <details class="yun-hw-only" data-hw-group="ai" open>
                 <summary>AI 补答</summary>
-                <div class="yun-section-title yun-course-only">作业设置</div>
                 <label class="yun-check"><input type="checkbox" id="set_ai_enabled" aria-describedby="yun_hw_ai_note">AI 补答</label>
                 <div id="yun_hw_ai_note">仅在题库和平台都没有答案时，将题目及所需配图、音频或视频音轨发给所选服务，可能产生费用。</div>
                 <div id="yun_hw_ai_fields">
@@ -9466,54 +9596,6 @@ function mountPanel() {
                 <div id="yun_hw_ai_test_result" role="status" aria-live="polite" aria-atomic="true"></div>
                 </div>
             </details>
-            <div class="yun-course-only">
-            <div class="yun-section-title">答题模式</div>
-            <div class="yun-speed-group" id="yun_answer_mode_group">
-                ${['bank', 'trial'].map((id) => {
-                    const m = ANSWER_MODES[id];
-                    return `
-                        <label class="yun-speed-item yun-answer-mode-item" data-mode="${m.id}">
-                            <input type="radio" name="yun_answer_mode" value="${m.id}">
-                            <span class="yun-speed-name">${m.label}</span>
-                            <span class="yun-speed-desc" title="${m.desc}">${m.desc}</span>
-                        </label>
-                    `;
-                }).join('')}
-            </div>
-            <div class="yun-bank-box">
-                <div id="yun_bank_status" class="yun-bank-status">进入课程后自动识别教程题库</div>
-                <div id="yun_bank_id" class="yun-bank-id" style="display:none;"></div>
-                <div class="yun-bank-actions">
-                    <button type="button" class="yun-mini-btn" id="yun_bank_export" title="只读扫描整书已作答题目并质检下载 JSON">导出题库</button>
-                    <button type="button" class="yun-mini-btn" id="yun_bank_verify" title="只比对已有记录，可下载报告，不会提交答案">校验题库</button>
-                    <button type="button" class="yun-mini-btn" id="yun_bank_import" title="导入本地导出的 JSON 题库立即生效">导入JSON</button>
-                    <button type="button" class="yun-mini-btn" id="yun_bank_refresh" title="强制从 GitHub 重新拉取当前教程云端题库">刷新云端</button>
-                    <button type="button" class="yun-mini-btn yun-mini-btn-full yun-mini-btn-danger" id="yun_bank_clear_local" style="display:none;" title="删除当前教程的本地导入缓存，恢复仅使用云端题库">清空本地题库 · 仅走云端</button>
-                    <input type="file" id="yun_bank_file" accept=".json,application/json" style="display:none;">
-                </div>
-            </div>
-            <div class="yun-section-title">答题节奏</div>
-            <div class="yun-speed-group" id="yun_speed_group">
-                ${['balanced', 'fast', 'steady'].map((id) => {
-                    const p = SPEED_PROFILES[id];
-                    return `
-                        <label class="yun-speed-item" data-speed="${p.id}">
-                            <input type="radio" name="yun_speed_mode" value="${p.id}">
-                            <span class="yun-speed-name">${p.label}</span>
-                            <span class="yun-speed-desc">${p.desc}</span>
-                        </label>
-                    `;
-                }).join('')}
-            </div>
-            <div class="yun-input-row">
-                <span>每页挂机(ms)</span>
-                <input class="yun-input" type="number" min="1000" step="500" id="set_delay">
-            </div>
-            <div class="yun-input-row">
-                <span>试错次数(0=自动)</span>
-                <input class="yun-input" type="number" min="0" max="6" step="1" id="set_loop">
-            </div>
-            </div>
             <div class="yun-btn-row yun-hw-config">
                 <small class="yun-hw-only">保存后下次沿用</small>
                 <button type="button" class="yun-btn" id="yun_save">保存</button>
@@ -9677,6 +9759,7 @@ function mountPanel() {
     for (const id of ['auto_video', 'set_tryerr']) {
         document.getElementById(id).addEventListener('change', e => {
             if (running && !e.target.checked) stopTask();
+            updateCourseGroupSummaries();
         });
     }
 
@@ -9867,6 +9950,12 @@ function mountPanel() {
             if (!running) setMainStatus(`已切换为「${prof.label}」档`);
         });
     });
+
+    // 课程收纳分组摘要实时联动（auto_video / set_tryerr 已在上方统一监听）
+    for (const id of [...allauto.filter((x) => x !== 'auto_video'), 'set_auto_record', 'set_manu', 'set_redo', 'set_delay']) {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', updateCourseGroupSummaries);
+    }
 
     const aiTestResult = panel.querySelector('#yun_hw_ai_test_result');
     const showAiTestResult = (state, message) => {
